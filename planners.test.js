@@ -174,3 +174,49 @@ test('Arm: angles take the short way round', () => {
   assert.ok(run('rrtstar', w).cost < 6);
   close(P.lineCost(w, [71, 10.5, 0.5], [2, 10.5, 0.5]), 3);
 });
+
+// ---- The arm with three joints
+const Arm3 = require('./arm3.js');
+const opt3 = { step: 2, radius: 4 };
+
+test('Arm3: hand positions and poses are inverses', () => {
+  const rnd = P.random(5);
+  let found = 0;
+  for (let i = 0; i < 3000; i++) {
+    const pose = [rnd() * 360 - 180, rnd() * 180, rnd() * 320 - 160], hand = Arm3.joints(pose)[2], all = Arm3.poses(hand);
+    for (const q of all) Arm3.joints(q)[2].forEach((v, k) => close(v, hand[k], 1e-6));
+    if (all.some(q => Math.abs(P.short(q[0] - pose[0], 360)) + Math.abs(q[1] - pose[1]) + Math.abs(q[2] - pose[2]) < 1e-3)) found++;
+  }
+  assert.strictEqual(found, 3000);
+});
+
+for (const m of Arm3.scenes) test(`Arm3: no planned movement touches anything, checked every half degree (${m})`, () => {
+  for (let seed = 1; seed <= 3; seed++) {
+    const w = Arm3.make(m, seed), aims = JSON.stringify(w.aims);
+    assert.strictEqual(w.gridTrouble, '', `${m} #${seed}`);
+    for (const a of P.list) {
+      const r = run(a.id, w, opt3);
+      assert.strictEqual(JSON.stringify(w.aims), aims, `${a.id} changed the targets`);
+      if (!r.path) { assert.strictEqual(a.kind, 'tree', `${a.id} on ${m} #${seed}`); continue; }
+      const last = r.path[r.path.length - 1];
+      assert.deepStrictEqual(r.path[0], P.centre(w, w.start));
+      if (a.kind === 'tree') Arm3.joints(Arm3.toPose(last))[2].forEach((v, k) => close(v, w.target[k], 1e-6)); // exactly on target
+      else assert.ok(w.goals.some(c => String(P.centre(w, c)) === String(last)), a.id);
+      for (let k = 1; k < r.path.length; k++) {
+        const p = r.path[k - 1], way = P.span(w, p, r.path[k]), n = Math.ceil(Math.hypot(...way) * Arm3.UNIT * 2);
+        for (let i = 0; i <= n; i++) {
+          const [room, what] = Arm3.clearance(Arm3.toPose(p.map((v, j) => v + (way[j] * i) / n)), w.obstacles);
+          assert.ok(room >= 0, `${a.id} on ${m} #${seed} overlaps ${what} by ${-room}`);
+        }
+      }
+    }
+  }
+});
+
+test('Arm3: A* matches Dijkstra, with and without a cost near obstacles', () => {
+  for (const m of Arm3.scenes) for (const slow of [1, 4]) {
+    const w = Arm3.make(m, 2);
+    w.slow = slow; Arm3.build(w);
+    close(run('astar', w).cost, run('dijkstra', w).cost);
+  }
+});

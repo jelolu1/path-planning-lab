@@ -98,7 +98,7 @@ const Arm = (() => {
   };
 
   function make(name = 'posts', seed = 1) {
-    const w = { cols: N, rows: N, layers: 1, wrap: true, cell: new Uint8Array(N * N), slow: 1, elbow: 'either' };
+    const w = { cols: N, rows: N, layers: 1, wrap: [true, true, false], cell: new Uint8Array(N * N), slow: 1, elbow: 'either' };
     const plan = P.list.find(a => a.id === 'astar').run;
     for (let k = 0; k < 200; k++) {
       const [obstacles, hand, target] = scenes[name](P.random(seed + k * 1009));

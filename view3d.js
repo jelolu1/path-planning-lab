@@ -8,7 +8,11 @@ const View3D = (() => {
   const SRI = 'sha384-qOkzR5Ke/XkQxuGVJ9hpFEpDlcoLtWwVYhnJf06cLIZa2vaIptSqaubivErzmD5O';
   const { WALL, SLOW, centre } = Planners;
   const HOME = { az: -0.62, el: 0.72, zoom: 1 };
-  const cam = { ...HOME };
+  /* A camera: { az, el, zoom, home, aspect, dist, mid, shift }. mid is what it looks at, as (x, height, y).
+   * shift moves the picture left by that share of its width. The drone's view is the default. */
+  const DRONE = { ...HOME, home: HOME, aspect: 41 / 25 };
+  let cam = DRONE;
+  const use = c => { cam = c ?? DRONE; };
   let T, renderer, scene, camera, parts, staticKey = '', loading;
 
   function load() {
@@ -89,17 +93,18 @@ const View3D = (() => {
     [[0, 0, 1], [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], 1],
     [[0, 0, -1], [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]], 0.5],
   ];
-  function skin(w, kind, cut, colour, section, rims) { // only faces that border something else
-    const { cols, rows, cell } = w, pos = [], col = [], idx = [], rim = [], base = new T.Color(colour), sliced = new T.Color(section), c = new T.Color();
+  function skin(w, kind, cut, colour, section, rims, hot = -1, hotColour = colour) { // only faces that border something else
+    const { cols, rows, cell } = w, pos = [], col = [], idx = [], rim = [], plain = new T.Color(colour), marked = new T.Color(hotColour), sliced = new T.Color(section), c = new T.Color();
     const at = (x, y, z) => (x < 0 || y < 0 || z < 0 || x >= cols || y >= rows || z >= w.layers ? -1 : cell[(z * rows + y) * cols + x]);
     for (let z = 0; z < cut; z++) for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
       if (at(x, y, z) !== kind) continue;
+      const mine = hot >= 0 && w.blame[(z * rows + y) * cols + x] === hot, base = mine ? marked : plain;
       for (const [d, corners, shade] of SIDES) {
         const beyond = at(x + d[0], y + d[1], z + d[2]), open = d[2] === 1 && z === cut - 1;
         if (beyond === kind && !open) continue;
         const n = pos.length / 3;
         // Higher faces are lighter. Solid rock sliced by the cut gets its own colour.
-        c.copy(open && beyond === kind ? sliced : base).multiplyScalar(open && beyond === kind ? 1 : shade * (0.78 + (0.22 * (z + 1)) / w.layers));
+        c.copy(open && beyond === kind && !mine ? sliced : base).multiplyScalar(open && beyond === kind ? 1 : shade * (0.78 + (0.22 * (z + 1)) / w.layers));
         for (const p of corners) { pos.push(x + p[0], z + p[2], y + p[1]); col.push(c.r, c.g, c.b); }
         idx.push(n, n + 2, n + 1, n, n + 3, n + 2);
         if (rims) corners.forEach((p, i) => { const q = corners[(i + 1) % 4]; rim.push(x + p[0], z + p[2], y + p[1], x + q[0], z + q[2], y + q[1]); });
@@ -119,11 +124,11 @@ const View3D = (() => {
     return out;
   }
   function still(w, version, view, ink) {
-    const key = [version, view.cut, view.glass, view.editing, view.base, ink.block, ink.air].join();
+    const key = [version, view.cut, view.glass, view.editing, view.base, view.hot, ink.block, ink.air].join();
     if (key === staticKey) return;
     staticKey = key;
     for (const p of ['depth', 'walls', 'slow']) parts[p].geometry.dispose();
-    parts.walls.geometry = skin(w, WALL, view.cut, ink.block, ink.section, view.editing);
+    parts.walls.geometry = skin(w, WALL, view.cut, ink.block, ink.section, view.editing, view.hot, ink.second);
     setLines(parts.tiles, parts.walls.geometry.userData.rim, ink.section);
     parts.depth.geometry = parts.walls.geometry;
     parts.slow.geometry = skin(w, SLOW, view.cut, ink['slow-dot'], ink['slow-dot']);
@@ -138,7 +143,11 @@ const View3D = (() => {
 
   // ---- One frame -----------------------------------------------------------------
   function aim(w) {
-    const mid = new T.Vector3(w.cols / 2, w.layers * 0.2, w.rows / 2), d = 67 / cam.zoom;
+    const mid = cam.mid ? new T.Vector3(...cam.mid) : new T.Vector3(w.cols / 2, w.layers * 0.2, w.rows / 2);
+    const d = (cam.dist ?? 67) / cam.zoom / (cam.dist ? Math.min(1, cam.aspect / 1.4) : 1); // step back from a narrow picture
+    camera.aspect = cam.aspect;
+    if (cam.shift) camera.setViewOffset(cam.aspect, 1, cam.shift * cam.aspect, 0, cam.aspect, 1); else camera.clearViewOffset();
+    camera.updateProjectionMatrix();
     camera.position.set(mid.x + d * Math.cos(cam.el) * Math.sin(cam.az), mid.y + d * Math.sin(cam.el), mid.z + d * Math.cos(cam.el) * Math.cos(cam.az));
     camera.lookAt(mid);
     camera.updateMatrixWorld();
@@ -159,14 +168,14 @@ const View3D = (() => {
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   }
 
-  function tube(name, path, radius, colour, ghost) {
-    const n = path ? path.length * 2 : 0;
+  function tube(name, pairs, radius, colour, ghost) {
+    const n = pairs.length;
     // One rounded unit shape serves as both the straight pieces and the joints.
     const mesh = many(name, () => new T.CylinderGeometry(1, 1, 1, 10), () => new T.MeshBasicMaterial(ghost ? { transparent: true, opacity: 0.35, depthTest: false } : {}), n);
     const up = new T.Vector3(0, 1, 0), m = new T.Matrix4(), q = new T.Quaternion(), s = new T.Vector3();
     let k = 0;
-    for (let i = 1; path && i < path.length; i++) {
-      const a = v3(path[i - 1]), b = v3(path[i]), d = b.clone().sub(a), len = d.length();
+    for (const [from, to] of pairs) {
+      const a = v3(from), b = v3(to), d = b.clone().sub(a), len = d.length();
       if (len < 1e-9) continue;
       q.setFromUnitVectors(up, d.divideScalar(len));
       mesh.setMatrixAt(k++, m.compose(a.add(b).multiplyScalar(0.5), q, s.set(radius, len + radius, radius)));
@@ -177,13 +186,24 @@ const View3D = (() => {
     mesh.renderOrder = ghost ? 8 : 1;
   }
 
-  /* frame: { state, cost, top, trees, path, thick, ends, box } */
-  function draw(canvas, g, w, version, view, ink, frame) {
-    if (!canvas.width) return;
-    const size = renderer.getSize(new T.Vector2());
-    if (size.x !== canvas.width || size.y !== canvas.height) renderer.setSize(canvas.width, canvas.height, false);
-    still(w, version, view, ink);
+  /* Draw a scene onto part of a pane's canvas: rect is [left, top, width, height]. The renderer only
+   * ever grows, since resizing it for each picture would be slow. */
+  function render(what, g, rect, w) {
+    const [x, y, wide, high] = rect.map(Math.round), size = renderer.getSize(new T.Vector2());
+    if (size.x < wide || size.y < high) renderer.setSize(Math.max(size.x, wide), Math.max(size.y, high), false);
     aim(w);
+    renderer.setViewport(0, 0, wide, high);
+    renderer.setScissor(0, 0, wide, high);
+    renderer.setScissorTest(true);
+    renderer.render(what, camera);
+    g.drawImage(renderer.domElement, 0, renderer.domElement.height - high, wide, high, x, y, wide, high);
+  }
+
+  /* frame: { state, cost, top, trees, path, thick, ends, box } */
+  function draw(canvas, g, w, version, view, ink, frame, rect = [0, 0, canvas.width, canvas.height]) {
+    if (!canvas.width) return;
+    const split = w.pieces ?? ((a, b) => [[a, b]]); // a line that goes round the back is drawn in two
+    still(w, version, view, ink);
 
     const top = view.cut * w.cols * w.rows, open = [], done = [];
     for (let c = 0; c < top; c++) if (frame.state[c] === 1) open.push(c); else if (frame.state[c] === 2) done.push(c);
@@ -196,19 +216,18 @@ const View3D = (() => {
       for (const [p, parent] of frame.trees[t]) {
         if (parent < 0) continue;
         const q = frame.trees[t][parent][0];
-        if (p[2] <= view.cut && q[2] <= view.cut) xyz.push(p[0], p[2], p[1], q[0], q[2], q[1]);
+        if (p[2] <= view.cut && q[2] <= view.cut) for (const [a, b] of split(p, q)) xyz.push(a[0], a[2], a[1], b[0], b[2], b[1]);
       }
       setLines(parts[name], xyz, t ? ink.second : ink.seen);
     });
 
-    tube('route', frame.path, frame.thick, ink.accent, false);
-    tube('ghost', frame.path, frame.thick, ink.accent, true); // the route stays faintly visible behind walls
+    const route = [];
+    for (let i = 1; frame.path && i < frame.path.length; i++) route.push(...split(frame.path[i - 1], frame.path[i]));
+    tube('route', route, frame.thick, ink.accent, false);
+    tube('ghost', route, frame.thick, ink.accent, true); // the route stays faintly visible behind walls
     const drops = []; // plumb lines and a floor shadow, to make height readable
     for (const p of frame.ends) drops.push(p[0], 0, p[1], p[0], p[2], p[1]);
-    for (let i = 1; frame.path && i < frame.path.length; i++) {
-      const a = frame.path[i - 1], b = frame.path[i];
-      drops.push(a[0], 0.03, a[1], b[0], 0.03, b[1]);
-    }
+    for (const [a, b] of route) drops.push(a[0], 0.03, a[1], b[0], 0.03, b[1]);
     setLines(parts.drops, drops, ink.section);
 
     parts.box.visible = parts.edge.visible = !!frame.box;
@@ -221,8 +240,7 @@ const View3D = (() => {
       }
     }
 
-    renderer.render(scene, camera);
-    g.drawImage(renderer.domElement, 0, 0);
+    render(scene, g, rect, w);
   }
 
   // ---- Screen and world ------------------------------------------------------------
@@ -248,7 +266,7 @@ const View3D = (() => {
    * axis that has no answer, so there moving up the screen counts instead. */
   function along(w, fx, fy, point, axis) {
     const { from, dir } = ray(w, fx, fy), b = dir[axis], flat = 1 - b * b;
-    if (flat < 0.04) return (0.5 - fy) * 24;
+    if (flat < 0.04) return (0.5 - fy) * (cam.dist ? cam.dist * 0.36 : 24);
     const r = from.map((v, i) => v - point[i]), d = r[0] * dir[0] + r[1] * dir[1] + r[2] * dir[2];
     return (r[axis] - b * d) / flat;
   }
@@ -287,7 +305,7 @@ const View3D = (() => {
     cam.el = Math.max(0.08, Math.min(1.54, cam.el + dy));
   }
   const zoom = f => { cam.zoom = Math.max(0.6, Math.min(5, cam.zoom * f)); };
-  const home = () => Object.assign(cam, HOME);
+  const home = () => Object.assign(cam, cam.home);
 
-  return { load, draw, project, onPlane, along, surface, orbit, zoom, home };
+  return { load, use, render, draw, project, onPlane, along, surface, orbit, zoom, home };
 })();

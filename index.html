@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Path planning lab</title>
-<meta name="claude:search" content="An interactive path planning simulator and pathfinding visualizer in 2D, in 3D and for a two-joint robot arm. Draw walls on a flat map or in a drone's airspace, or place obstacles around the arm and see its configuration space, then play, pause and scrub through A*, Dijkstra, greedy, Theta*, breadth-first, depth-first, RRT, RRT-Connect and RRT* one step at a time, side by side or full screen. A table compares route cost and search effort for all nine. Deep teal header, vermilion route.">
+<meta name="claude:search" content="An interactive path planning simulator and pathfinding visualizer in 2D, in 3D and for a robot arm with two or three joints. Draw walls on a flat map or in a drone's airspace, or place obstacles around the arm and see its configuration space, then play, pause and scrub through A*, Dijkstra, greedy, Theta*, breadth-first, depth-first, RRT, RRT-Connect and RRT* one step at a time, side by side or full screen. A table compares route cost and search effort for all nine. Deep teal header, vermilion route.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap">
 <link rel="stylesheet" href="style.css">
@@ -18,6 +18,7 @@
 <main>
   <div id="stage">
   <div class="bar tools">
+    <nav class="row onlyarm" aria-label="Joints"><a href="#arm">2 joints</a><a href="#arm3">3 joints</a></nav>
     <div id="tools" class="row" role="group" aria-label="Drawing tool">
       <button data-tool="-1" id="looktool" class="notflat">Rotate</button>
       <button data-tool="1" id="walltool">Wall</button>
@@ -29,14 +30,15 @@
       <button id="redo">Redo</button>
       <button id="clear">Clear map</button>
     </div>
-    <div class="row only3">
+    <div class="row view3">
+      <button id="swap" class="solid">Enlarge joint map</button>
       <button id="out" aria-label="Zoom out">&minus;</button>
       <button id="in" aria-label="Zoom in">+</button>
       <button id="home">Reset view</button>
     </div>
-    <label class="cut only3">Show up to height <output id="cutout"></output><input id="cut" type="range" min="1" max="12"></label>
+    <label class="cut view3"><span id="cutname">Show up to height</span> <output id="cutout"></output><input id="cut" type="range" min="1" max="12"></label>
     <label class="cut adding3">Build from height <output id="baseout"></output><input id="base" type="range" min="0" max="11"></label>
-    <label class="check only3"><input id="glass" type="checkbox"> See-through walls</label>
+    <label class="check view3"><input id="glass" type="checkbox"> See-through walls</label>
     <p id="hint" class="hint"></p>
     <button id="full">Full screen</button>
   </div>
@@ -68,7 +70,7 @@
     <fieldset>
       <legend>Map</legend>
       <label><span id="slowcost">Slow ground cost</span> <output for="slow"></output><input id="slow" type="range" min="2" max="10" step="1"></label>
-      <label class="onlyarm">Elbow at the target
+      <label class="flatarm">Elbow at the target
         <span class="select"><select id="elbow">
           <option value="either">Either way</option>
           <option value="left">Bent left</option>
@@ -117,6 +119,8 @@
 <script src="view3d.js"></script>
 <script src="arm.js"></script>
 <script src="armview.js"></script>
+<script src="arm3.js"></script>
+<script src="arm3view.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
