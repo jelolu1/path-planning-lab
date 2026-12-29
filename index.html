@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Path planning lab</title>
-<meta name="claude:search" content="An interactive path planning simulator and pathfinding visualizer in 2D and 3D. Draw walls and slow areas on a flat map or in a drone's airspace of towers, rooms or caves, move the start and goal, then play, pause and scrub through A*, Dijkstra, greedy, Theta*, breadth-first, depth-first, RRT, RRT-Connect and RRT* one step at a time, side by side or full screen. A table compares route cost and search effort for all nine. Deep teal header, vermilion route.">
+<meta name="claude:search" content="An interactive path planning simulator and pathfinding visualizer in 2D, in 3D and for a two-joint robot arm. Draw walls on a flat map or in a drone's airspace, or place obstacles around the arm and see its configuration space, then play, pause and scrub through A*, Dijkstra, greedy, Theta*, breadth-first, depth-first, RRT, RRT-Connect and RRT* one step at a time, side by side or full screen. A table compares route cost and search effort for all nine. Deep teal header, vermilion route.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap">
 <link rel="stylesheet" href="style.css">
@@ -11,7 +11,7 @@
 <body>
 <header>
   <h1>Path planning lab</h1>
-  <nav class="row" aria-label="Kind of map"><a href="#2d">2D</a><a href="#3d">3D</a></nav>
+  <nav class="row" aria-label="Kind of map"><a href="#2d">2D</a><a href="#3d">3D</a><a href="#arm">Arm</a></nav>
   <div id="maps" class="row" role="group" aria-label="Load a map"></div>
 </header>
 
@@ -19,9 +19,9 @@
   <div id="stage">
   <div class="bar tools">
     <div id="tools" class="row" role="group" aria-label="Drawing tool">
-      <button data-tool="-1" class="only3">Rotate</button>
-      <button data-tool="1">Wall</button>
-      <button data-tool="2" class="slow-name">Slow ground</button>
+      <button data-tool="-1" id="looktool" class="notflat">Rotate</button>
+      <button data-tool="1" id="walltool">Wall</button>
+      <button data-tool="2" class="slow-name notarm">Slow ground</button>
       <button data-tool="0">Erase</button>
     </div>
     <div class="row">
@@ -59,6 +59,7 @@
     <li><i class="k-slow"></i><span class="slow-name">Slow ground</span></li>
     <li><i class="k-now"></i>Best so far</li>
     <li><i class="k-path"></i>Route</li>
+    <li class="onlyarm"><i class="k-hit"></i>Pose that would hit something</li>
     <li class="only3"><i class="k-drop"></i>Its shadow on the floor</li>
   </ul>
   </div>
@@ -66,7 +67,14 @@
   <section class="settings">
     <fieldset>
       <legend>Map</legend>
-      <label><span class="slow-name">Slow ground</span> cost <output for="slow"></output><input id="slow" type="range" min="2" max="10" step="1"></label>
+      <label><span id="slowcost">Slow ground cost</span> <output for="slow"></output><input id="slow" type="range" min="2" max="10" step="1"></label>
+      <label class="onlyarm">Elbow at the target
+        <span class="select"><select id="elbow">
+          <option value="either">Either way</option>
+          <option value="left">Bent left</option>
+          <option value="right">Bent right</option>
+        </select></span>
+      </label>
       <label class="only3">Start height <output id="startout"></output><input id="starth" type="range" min="1" max="12"></label>
       <label class="only3">Goal height <output id="goalout"></output><input id="goalh" type="range" min="1" max="12"></label>
     </fieldset>
@@ -96,7 +104,7 @@
 
   <section class="compare">
     <h2>All nine on this map</h2>
-    <p>Cost counts one per cell of open ground and more in slow areas. Any-angle planners (Theta* and the RRT family) can beat the cheapest grid route because they aren't tied to <span id="ways">eight</span> directions. Cost bars stop at three times the best route. Choose a name to load it into the first map.</p>
+    <p><span id="costnote"></span> Any-angle planners (Theta* and the RRT family) can beat the cheapest grid route because they aren't tied to <span id="ways">eight</span> directions. Cost bars stop at three times the best route. Choose a name to load it into the first map.</p>
     <div class="scroll">
       <table>
         <thead><tr><th>Planner</th><th>Route cost</th><th>Steps searched</th></tr></thead>
@@ -107,6 +115,8 @@
 </main>
 <script src="planners.js"></script>
 <script src="view3d.js"></script>
+<script src="arm.js"></script>
+<script src="armview.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

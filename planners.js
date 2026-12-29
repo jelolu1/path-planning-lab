@@ -5,6 +5,8 @@
  *   cell   Uint8Array of FREE / WALL / SLOW, indexed (z * rows + y) * cols + x
  *   slow   cost of crossing one unit of slow space (free space costs 1)
  * Points are always [x, y, z]. On a flat map z stays at 0.5.
+ *   wrap   optional: x and y are angles, so opposite edges join and the short way round is used
+ *   goals  optional: several goal cells, any of which will do (otherwise just goal)
  *
  * Every planner returns { kind, steps, path, cost, length }. `steps` is a full recording,
  * one entry per iteration, so the page can play, pause and scrub without rerunning anything.
@@ -62,18 +64,21 @@ const Planners = (() => {
     }
   }
 
+  const mod = (v, n) => ((v % n) + n) % n;
+  const short = (d, n) => d - n * Math.round(d / n); // a difference between angles, the short way round
+
   /* Cost of the straight segment from a to b, or Infinity if it hits a wall or leaves the map.
    * Squeezing through the shared edge or corner of a wall counts as a hit. */
   function lineCost(w, a, b) {
-    const { cols, rows, layers, cell } = w;
-    const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    const { cols, rows, layers, cell, wrap } = w;
+    const dx = wrap ? short(b[0] - a[0], cols) : b[0] - a[0], dy = wrap ? short(b[1] - a[1], rows) : b[1] - a[1], dz = b[2] - a[2], len = Math.sqrt(dx * dx + dy * dy + dz * dz);
     const sx = Math.sign(dx), sy = Math.sign(dy), sz = Math.sign(dz);
     const ix = 1 / Math.abs(dx), iy = 1 / Math.abs(dy), iz = 1 / Math.abs(dz); // Infinity when still
     let x = Math.floor(a[0]), y = Math.floor(a[1]), z = Math.floor(a[2]), t = 0, sum = 0;
     let tx = sx ? (sx > 0 ? x + 1 - a[0] : a[0] - x) * ix : Infinity;
     let ty = sy ? (sy > 0 ? y + 1 - a[1] : a[1] - y) * iy : Infinity;
     let tz = sz ? (sz > 0 ? z + 1 - a[2] : a[2] - z) * iz : Infinity;
-    const at = (x, y, z) => (x < 0 || y < 0 || z < 0 || x >= cols || y >= rows || z >= layers ? WALL : cell[(z * rows + y) * cols + x]);
+    const at = wrap ? (x, y) => cell[mod(y, rows) * cols + mod(x, cols)] : (x, y, z) => (x < 0 || y < 0 || z < 0 || x >= cols || y >= rows || z >= layers ? WALL : cell[(z * rows + y) * cols + x]);
     for (;;) {
       const c = at(x, y, z);
       if (c === WALL) return Infinity;
@@ -115,11 +120,14 @@ const Planners = (() => {
   };
   const distance = (a, b) => Math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2);
 
+  const gap = (w, a, b) => (w.wrap ? Math.hypot(short(a[0] - b[0], w.cols), short(a[1] - b[1], w.rows)) : distance(a, b));
+  const goalsOf = w => w.goals ?? [w.goal];
+
   function finish(w, kind, steps, path) {
     let cost = 0, length = 0;
     for (let i = 1; path && i < path.length; i++) {
       cost += lineCost(w, path[i - 1], path[i]);
-      length += distance(path[i - 1], path[i]);
+      length += gap(w, path[i - 1], path[i]);
     }
     return { kind, steps, path, cost: path ? cost : null, length: path ? length : null };
   }
@@ -141,12 +149,13 @@ const Planners = (() => {
 
   /* [[cell, edge cost], ...]. Same answer as lineCost between the two centres, but much faster. */
   function neighbours(w, c, diagonal) {
-    const { cols, rows, layers, cell } = w, moves = layers > 1 ? SPACE : FLAT, out = [];
+    const { cols, rows, layers, cell, wrap } = w, moves = layers > 1 ? SPACE : FLAT, out = [];
     const flat = cols * rows, z = Math.floor(c / flat), y = Math.floor((c - z * flat) / cols), x = c - z * flat - y * cols;
-    const at = (x, y, z) => cell[(z * rows + y) * cols + x], here = cell[c] === SLOW ? w.slow : 1;
+    const at = wrap ? (x, y) => cell[mod(y, rows) * cols + mod(x, cols)] : (x, y, z) => cell[(z * rows + y) * cols + x], here = cell[c] === SLOW ? w.slow : 1;
     const count = diagonal ? moves.length : layers > 1 ? 6 : 4;
     for (let i = 0; i < count; i++) {
-      const [mx, my, mz, len] = moves[i], nx = x + mx, ny = y + my, nz = z + mz;
+      const [mx, my, mz, len] = moves[i], nz = z + mz;
+      const nx = wrap ? mod(x + mx, cols) : x + mx, ny = wrap ? mod(y + my, rows) : y + my;
       if (nx < 0 || ny < 0 || nz < 0 || nx >= cols || ny >= rows || nz >= layers) continue;
       const n = (nz * rows + ny) * cols + nx;
       if (cell[n] === WALL || !cornerOpen(at, x, y, z, mx, my, mz)) continue;
@@ -158,7 +167,7 @@ const Planners = (() => {
   /* Breadth-first (queue) and depth-first (stack). Neither looks at cost. */
   function blind(w, opt, stack) {
     const n = w.cell.length, parent = new Int32Array(n).fill(-1), g = new Float64Array(n);
-    const seen = new Uint8Array(n), closed = new Uint8Array(n), steps = [], list = [w.start];
+    const seen = new Uint8Array(n), closed = new Uint8Array(n), steps = [], list = [w.start], goals = goalsOf(w);
     seen[w.start] = 1;
     for (let head = 0; stack ? list.length : head < list.length;) {
       const at = stack ? list.pop() : list[head++];
@@ -166,7 +175,7 @@ const Planners = (() => {
       closed[at] = 1;
       const opens = [];
       steps.push({ at, opens });
-      if (at === w.goal) return finish(w, 'grid', steps, chain(w, parent, at));
+      if (goals.includes(at)) return finish(w, 'grid', steps, chain(w, parent, at));
       for (const [c, cost] of neighbours(w, at, opt.diagonal)) {
         if (closed[c] || (!stack && seen[c])) continue;
         seen[c] = 1;
@@ -183,8 +192,15 @@ const Planners = (() => {
   function bestFirst(w, opt, { useG = true, weight = 1, anyAngle = false }) {
     const n = w.cell.length, parent = new Int32Array(n).fill(-1), g = new Float64Array(n).fill(Infinity);
     const closed = new Uint8Array(n), steps = [], heap = new Heap();
-    const [gx, gy, gz] = centre(w, w.goal), dist = heuristics[opt.heuristic] || heuristics.octile;
-    const h = c => { const [x, y, z] = centre(w, c); return dist(Math.abs(x - gx), Math.abs(y - gy), Math.abs(z - gz)); };
+    const goals = goalsOf(w), ends = goals.map(c => centre(w, c)), dist = heuristics[opt.heuristic] || heuristics.octile;
+    const away = (p, q) => (w.wrap ? dist(Math.abs(short(p[0] - q[0], w.cols)), Math.abs(short(p[1] - q[1], w.rows)), 0)
+      : dist(Math.abs(p[0] - q[0]), Math.abs(p[1] - q[1]), Math.abs(p[2] - q[2])));
+    const h = c => { // to the nearest goal
+      const p = centre(w, c);
+      let best = Infinity;
+      for (const q of ends) best = Math.min(best, away(p, q));
+      return best;
+    };
     const push = c => heap.push([(useG ? g[c] : 0) + weight * h(c), useG ? -g[c] : 0, c, g[c]]);
     g[w.start] = 0;
     push(w.start);
@@ -194,7 +210,7 @@ const Planners = (() => {
       closed[at] = 1;
       const opens = [];
       steps.push({ at, opens });
-      if (at === w.goal) return finish(w, 'grid', steps, chain(w, parent, at));
+      if (goals.includes(at)) return finish(w, 'grid', steps, chain(w, parent, at));
       for (const [c, cost] of neighbours(w, at, opt.diagonal)) {
         if (!useG && g[c] < Infinity) continue; // greedy keeps the first parent it finds
         let best = g[at] + cost, from = at;
@@ -214,14 +230,22 @@ const Planners = (() => {
   }
 
   class Tree {
-    constructor(root, id) { this.id = id; this.at = [root]; this.parent = [-1]; this.cost = [0]; this.kids = [[]]; }
+    constructor(w, roots, id) {
+      this.w = w; this.id = id; this.at = roots;
+      this.parent = roots.map(() => -1); this.cost = roots.map(() => 0); this.kids = roots.map(() => []);
+    }
     get size() { return this.at.length; }
     add(point, p, edge) {
       this.at.push(point); this.parent.push(p); this.cost.push(this.cost[p] + edge); this.kids.push([]);
       return this.kids[p].push(this.size - 1), this.size - 1;
     }
-    nearest([x, y, z]) {
+    nearest(point) {
+      const [x, y, z] = point;
       let best = 0, d = Infinity;
+      if (this.w.wrap) {
+        for (let i = 0; i < this.size; i++) { const e = gap(this.w, this.at[i], point); if (e < d) { d = e; best = i; } }
+        return best;
+      }
       for (let i = 0; i < this.size; i++) {
         const q = this.at[i], e = (q[0] - x) ** 2 + (q[1] - y) ** 2 + (q[2] - z) ** 2;
         if (e < d) { d = e; best = i; }
@@ -230,7 +254,7 @@ const Planners = (() => {
     }
     within(point, r) {
       const out = [];
-      for (let i = 0; i < this.size; i++) if (distance(this.at[i], point) <= r) out.push(i);
+      for (let i = 0; i < this.size; i++) if (gap(this.w, this.at[i], point) <= r) out.push(i);
       return out;
     }
     move(i, p, edge) { // reparent, then pass the saving on to every descendant
@@ -244,14 +268,16 @@ const Planners = (() => {
     trace(i) { const out = []; for (; i >= 0; i = this.parent[i]) out.push(this.at[i]); return out.reverse(); }
   }
 
-  function steer(from, to, step) {
-    const d = distance(from, to);
-    return d <= step ? to : from.map((v, i) => v + ((to[i] - v) * step) / d);
+  function steer(w, from, to, step) {
+    const d = gap(w, from, to), size = [w.cols, w.rows];
+    if (d <= step) return to;
+    if (w.wrap) return from.map((v, i) => (i < 2 ? mod(v + (short(to[i] - v, size[i]) * step) / d, size[i]) : v));
+    return from.map((v, i) => v + ((to[i] - v) * step) / d);
   }
 
   function sampler(w, opt) {
-    const rnd = random(opt.seed), goal = centre(w, w.goal);
-    return bias => (rnd() < bias ? goal : [rnd() * w.cols, rnd() * w.rows, w.layers > 1 ? rnd() * w.layers : 0.5]);
+    const rnd = random(opt.seed), ends = goalsOf(w).map(c => centre(w, c));
+    return bias => (rnd() < bias ? ends[ends.length > 1 ? Math.floor(rnd() * ends.length) : 0] : [rnd() * w.cols, rnd() * w.rows, w.layers > 1 ? rnd() * w.layers : 0.5]);
   }
 
   /* RRT* needs a rewiring radius that shrinks as (log n / n)^(1/d); this is its constant for d dimensions. */
@@ -263,16 +289,16 @@ const Planners = (() => {
 
   /* RRT stops at the first route. RRT* spends its whole sample budget improving it. */
   function rrt(w, opt, star) {
-    const goal = centre(w, w.goal), tree = new Tree(centre(w, w.start), 0), draw = sampler(w, opt), radius = shrink(w);
-    const steps = [], ends = []; // ends: nodes that see the goal, as [node, edge cost]
+    const goals = goalsOf(w).map(c => centre(w, c)), tree = new Tree(w, [centre(w, w.start)], 0), draw = sampler(w, opt), radius = shrink(w);
+    const steps = [], ends = []; // ends: nodes that see a goal, as [node, edge cost, goal]
     let best = Infinity, path = null;
     for (let k = 0; k < opt.samples; k++) {
       const sample = draw(opt.bias), step = { sample, adds: [], rewires: [] };
       steps.push(step);
       let p = tree.nearest(sample);
-      const point = steer(tree.at[p], sample, opt.step);
+      const point = steer(w, tree.at[p], sample, opt.step);
       let edge = lineCost(w, tree.at[p], point);
-      if (edge === Infinity || distance(point, tree.at[p]) < EPS) continue;
+      if (edge === Infinity || gap(w, point, tree.at[p]) < EPS) continue;
       let near = [];
       if (star) {
         near = tree.within(point, Math.min(opt.radius, radius(tree.size + 1))).map(i => [i, lineCost(w, tree.at[i], point)]);
@@ -283,15 +309,15 @@ const Planners = (() => {
       for (const [i, c] of near) {
         if (tree.cost[id] + c < tree.cost[i] - EPS) { tree.move(i, id, c); step.rewires.push([i, id]); }
       }
-      if (distance(goal, point) <= opt.step) {
+      for (const goal of goals) if (gap(w, goal, point) <= opt.step) {
         const c = lineCost(w, point, goal);
-        if (c < Infinity) ends.push([id, c]);
+        if (c < Infinity) ends.push([id, c, goal]);
       }
-      let end = -1;
-      for (const [i, c] of ends) if (tree.cost[i] + c < best - EPS) { best = tree.cost[i] + c; end = i; }
+      let end = -1, goal;
+      for (const [i, c, q] of ends) if (tree.cost[i] + c < best - EPS) { best = tree.cost[i] + c; end = i; goal = q; }
       if (end >= 0) {
         path = tree.trace(end);
-        if (distance(tree.at[end], goal) > EPS) path.push(goal);
+        if (gap(w, tree.at[end], goal) > EPS) path.push(goal);
         step.path = path;
         if (!star) break;
       }
@@ -301,10 +327,10 @@ const Planners = (() => {
 
   /* Two trees. One grows towards a sample, the other then runs straight at the new node. */
   function rrtConnect(w, opt) {
-    const trees = [new Tree(centre(w, w.start), 0), new Tree(centre(w, w.goal), 1)], draw = sampler(w, opt), steps = [];
+    const trees = [new Tree(w, [centre(w, w.start)], 0), new Tree(w, goalsOf(w).map(c => centre(w, c)), 1)], draw = sampler(w, opt), steps = [];
     const grow = (t, to, step) => {
-      const p = t.nearest(to), point = steer(t.at[p], to, opt.step), edge = lineCost(w, t.at[p], point);
-      if (edge === Infinity || distance(point, t.at[p]) < EPS) return -1;
+      const p = t.nearest(to), point = steer(w, t.at[p], to, opt.step), edge = lineCost(w, t.at[p], point);
+      if (edge === Infinity || gap(w, point, t.at[p]) < EPS) return -1;
       const id = t.add(point, p, edge);
       step.adds.push([id, point, p, t.id]);
       return id;
@@ -318,9 +344,9 @@ const Planners = (() => {
       const target = a.at[i];
       for (;;) {
         const near = b.nearest(target);
-        const j = distance(b.at[near], target) < EPS ? near : grow(b, target, step);
+        const j = gap(w, b.at[near], target) < EPS ? near : grow(b, target, step);
         if (j < 0) break;
-        if (distance(b.at[j], target) >= EPS) continue;
+        if (gap(w, b.at[j], target) >= EPS) continue;
         const [s, g] = a.id === 0 ? [a.trace(i), b.trace(j)] : [b.trace(j), a.trace(i)];
         step.path = s.concat(g.reverse().slice(1));
         return finish(w, 'tree', steps, step.path);
@@ -485,6 +511,6 @@ const Planners = (() => {
     return deal(w, maps[name], seed);
   }
 
-  return { FREE, WALL, SLOW, list, defaults, makeWorld, makeSpace, lineCost, neighbours, centre, maps: Object.keys(maps), spaces: Object.keys(spaces) };
+  return { FREE, WALL, SLOW, list, defaults, makeWorld, makeSpace, lineCost, neighbours, centre, random, mod, short, goalsOf, maps: Object.keys(maps), spaces: Object.keys(spaces) };
 })();
 if (typeof module !== 'undefined') module.exports = Planners;

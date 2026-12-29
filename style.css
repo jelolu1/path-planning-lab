@@ -15,6 +15,7 @@
   --slow-dot: light-dark(#a0833a, #b89a52);
   --seen: light-dark(#0b8a80, #1fb5a7);
   --open: light-dark(#f0b400, #ffc928);
+  --ratio: 1.64; /* width of a map over its height */
   --second: light-dark(#8a3fa0, #cf8be3);
   /* 3D */
   --air: light-dark(#eaf3f2, #0f1c1b);
@@ -36,13 +37,18 @@ nav a { font-weight: 600; min-height: 44px; padding: 9px 18px; border: 1px solid
 nav a:hover { border-color: #fff; }
 nav a[aria-current] { background: #fff; color: #06423f; border-color: #fff; }
 header nav { margin-right: auto; }
-body:not(.three) .only3, body:not(.adding) .adding3 { display: none; }
+body:not(.three) .only3, body:not(.adding) .adding3, body:not(.arm) .onlyarm, body.arm .notarm, body:not(.three):not(.arm) .notflat { display: none; }
 .cut { flex: 0 1 210px; }
 .cut output { float: right; font-weight: 600; }
 .tools .check { display: flex; align-items: center; gap: 10px; min-height: 44px; }
 /* Room for the longest hint: if it grew mid-drag, the map would move under the pointer. */
-.three .tools .hint { min-height: 3em; align-content: center; }
-@media (max-width: 560px) { .three .tools .hint { min-height: 4.5em; } }
+.three .tools .hint, .arm .tools .hint { min-height: 3em; align-content: center; }
+body.arm { --ratio: 2.04; } /* two squares side by side */
+@media (max-width: 560px) {
+  .three .tools .hint, .arm .tools .hint { min-height: 4.5em; }
+  body.arm:not(.full), body.arm.solo { --ratio: .49; } /* or stacked */
+}
+@media (max-width: 560px) and (max-height: 560px) { body.arm.solo { --ratio: 2.04; } }
 #fault { margin: 0 0 12px; font-weight: 600; }
 button:hover:not(:disabled) { border-color: var(--ink); }
 button:disabled { opacity: .45; cursor: default; }
@@ -66,7 +72,7 @@ output { font-variant-numeric: tabular-nums; }
 .hint { margin: 0; color: var(--soft); font-size: 15px; }
 
 #panes { display: grid; gap: 16px 20px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); }
-#panes.one { grid-template-columns: minmax(0, calc(68vh * 41 / 25)); justify-content: center; }
+#panes.one { grid-template-columns: minmax(0, calc(68vh * var(--ratio))); justify-content: center; }
 .pane { container-type: inline-size; display: flex; flex-direction: column; gap: 8px; }
 .pane .top { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px 12px; align-items: center; }
 .pick { display: flex; gap: 8px; }
@@ -74,7 +80,7 @@ output { font-variant-numeric: tabular-nums; }
 .expand { width: 44px; padding: 0; display: grid; place-items: center; }
 .expand svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .pane .top b { font-weight: 600; text-align: end; font-variant-numeric: tabular-nums; }
-canvas { display: block; width: 100%; aspect-ratio: 41 / 25; box-shadow: 0 0 0 2px var(--wall); touch-action: none; cursor: crosshair; }
+canvas { display: block; width: 100%; aspect-ratio: var(--ratio); box-shadow: 0 0 0 2px var(--wall); touch-action: none; cursor: crosshair; }
 .look canvas { cursor: move; }
 .pane p { margin: 0; font-size: 15px; color: var(--soft); max-width: 70ch; }
 .map { padding: 2px; }
@@ -97,6 +103,7 @@ canvas:focus-visible { outline-offset: 4px; }
 .k-slow { background: radial-gradient(var(--slow-dot) 22%, transparent 25%) 0 0 / 6px 6px, var(--slow); }
 .key .k-now, .key .k-path { height: 2px; background: var(--accent); }
 .key .k-path { height: 5px; }
+.k-hit { background: var(--wall); }
 .key .k-drop { height: 2px; background: var(--section); }
 
 .settings { margin-top: 28px; padding-block: 24px; background: var(--panel); display: grid; grid-template-columns: 1fr 1.4fr 2.2fr; gap: 24px 40px; }
@@ -139,7 +146,7 @@ body.full { overflow: hidden; }
 .full #stage #panes { flex: 1 0 auto; display: flex; flex-wrap: nowrap; justify-content: stretch; }
 .full .pane { flex: 1 1 0; }
 .full .map { flex: 1 1 0; min-height: 150px; container-type: size; display: grid; place-items: center; }
-.full canvas { width: min(100cqw, calc(100cqh * 41 / 25)); }
+.full canvas { width: min(100cqw, calc(100cqh * var(--ratio))); }
 .full .about { display: none; }
 .full .note { min-height: 1.5em; }
 @media (max-aspect-ratio: 1) { .full #stage #panes { flex-direction: column; } }

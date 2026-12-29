@@ -6,20 +6,23 @@
   const mapNames = {
     rooms: 'Rooms', maze: 'Maze', scatter: 'Scatter', trap: 'Dead end', swamp: 'Swamp', empty: 'Empty',
     city: 'City', building: 'Building', cave: 'Cave', windows: 'Windows', open: 'Open air',
+    posts: 'Posts', tuck: 'Tuck in', shelf: 'Shelf', crowd: 'Crowd', clear: 'Clear table',
   };
   const LIFT = 34; // px from S or G to its height grip: above it, or below when there is no room
   const grip = y => (y < LIFT + 12 ? y + LIFT : y - LIFT);
-  const LOOK = -1; // the 3D tool that turns the view instead of drawing
+  const LOOK = -1; // the tool that turns the view in 3D, or moves things around the arm
+  const MOST = 24; // obstacles around the arm
   const firstCut = { building: 11, cave: 7 }; // sliced open at first, or there is nothing to see
 
   // ---- State ---------------------------------------------------------------
-  /* 2D and 3D each keep their own map, history and settings. The variables below hold the
-   * active one; kept holds the other while it is out of sight. */
-  const KEYS = { '2d': 'path-planning-lab', '3d': 'path-planning-lab-3d' };
-  const make = (m, name, seed) => (m === '3d' ? Planners.makeSpace(name, seed) : Planners.makeWorld(name, seed));
+  /* 2D, 3D and the arm each keep their own map, history and settings. The variables below hold the
+   * active one; kept holds the others while they are out of sight. */
+  const KEYS = { '2d': 'path-planning-lab', '3d': 'path-planning-lab-3d', arm: 'path-planning-lab-arm' };
+  const names = { '2d': Planners.maps, '3d': Planners.spaces, arm: Arm.scenes };
+  const make = (m, name, seed) => ({ '2d': Planners.makeWorld, '3d': Planners.makeSpace, arm: Arm.make })[m](name, seed);
   const fresh = m => ({
-    world: make(m, m === '3d' ? 'city' : 'rooms', 1), map: m === '3d' ? 'city' : 'rooms', mapSeed: 1,
-    opt: { ...Planners.defaults }, tool: m === '3d' ? LOOK : WALL, speed: 55, chosen: ['astar', 'rrtstar'],
+    world: make(m, names[m][0], 1), map: names[m][0], mapSeed: 1,
+    opt: { ...Planners.defaults, ...(m === 'arm' && { step: 3, radius: 6 }) }, tool: m === '2d' ? WALL : LOOK, speed: 55, chosen: ['astar', 'rrtstar'],
     undo: [], redo: [], cut: 12, glass: false,
   });
   const kept = {};
@@ -30,8 +33,17 @@
   let full = false, solo = null; // solo: the one pane shown in full screen, or null for all
   let playing = false, head = 0, max = 0, tableTimer = 0;
 
-  const snapshot = () => ({ cell: Array.from(world.cell).join(''), start: world.start, goal: world.goal, map });
+  const snapshot = () => (mode === 'arm'
+    ? { start: world.start, target: world.target, elbow: world.elbow, obstacles: world.obstacles.map(o => ({ ...o })), map }
+    : cells());
+  const cells = () => ({ cell: Array.from(world.cell).join(''), start: world.start, goal: world.goal, map });
   function restore(s) {
+    if (s.obstacles) {
+      Object.assign(world, { start: s.start, target: s.target, elbow: s.elbow, obstacles: s.obstacles.map(o => ({ ...o })) });
+      Arm.build(world);
+      map = s.map;
+      return;
+    }
     world.cell = Uint8Array.from(s.cell, Number);
     world.start = s.start; world.goal = s.goal; map = s.map;
     version++;
@@ -44,9 +56,14 @@
     try {
       const s = JSON.parse(localStorage.getItem(KEYS[m]));
       const n = world.cell.length, inside = c => Number.isInteger(c) && c >= 0 && c < n;
-      if (s && new RegExp(`^[012]{${n}}$`).test(s.cell) && inside(s.start) && inside(s.goal)) {
-        restore(s);
+      const number = v => Number.isFinite(v);
+      const good = m === 'arm'
+        ? inside(s?.start) && s.target?.length === 2 && s.target.every(number) && ['either', 'left', 'right'].includes(s.elbow)
+          && Array.isArray(s.obstacles) && s.obstacles.length <= MOST && s.obstacles.every(o => number(o.x) && number(o.y) && o.r > 0)
+        : s && new RegExp(`^[012]{${n}}$`).test(s.cell) && inside(s.start) && inside(s.goal);
+      if (good) {
         world.slow = s.slow || world.slow;
+        restore(s);
         opt = { ...opt, ...s.opt };
         speed = s.speed ?? speed;
         if (byId(s.chosen?.[0]) && (s.chosen[1] === '' || byId(s.chosen[1]))) chosen = s.chosen;
@@ -61,7 +78,7 @@
   let ink = {};
   function readColours() {
     const probe = document.body.appendChild(document.createElement('span'));
-    for (const k of ['floor', 'grid', 'wall', 'slow', 'slow-dot', 'seen', 'open', 'second', 'accent', 'bg', 'line', 'air', 'block', 'section']) {
+    for (const k of ['floor', 'grid', 'wall', 'slow', 'slow-dot', 'seen', 'open', 'second', 'accent', 'bg', 'line', 'air', 'block', 'section', 'ink', 'soft']) {
       probe.style.color = `var(--${k})`;
       ink[k] = getComputedStyle(probe).color;
     }
@@ -78,7 +95,7 @@
       const icon = '<svg viewBox="0 0 18 18" aria-hidden="true"><path/></svg>';
       const none = slot ? '<option value="">Nothing (one map)</option>' : '';
       this.el.innerHTML = `<div class="top"><div class="pick"><span class="select"><select id="planner${slot}" aria-label="${slot ? 'Compare with' : 'Planner'}">${none}${list.map(a => `<option value="${a.id}">${a.name}</option>`).join('')}</select></span></div><b></b><button class="expand">${icon}</button></div>
-        <div class="map"><canvas tabindex="0" role="application" aria-label="Map. Arrow keys move the cursor, or turn the view with the Rotate tool. Page Up and Page Down change height in 3D. Enter draws, S and G place the start and goal."></canvas></div>
+        <div class="map"><canvas tabindex="0" role="application" aria-label="Map. Arrow keys move the cursor, or turn the view with the Rotate tool. Page Up and Page Down change height in 3D. Enter draws, S and G place the start and goal. In arm mode, arrow keys turn the joints at the start, and with Shift they move the target."></canvas></div>
         <div class="note"><p class="probe"></p><p class="about"></p></div>`;
       [this.select, this.status, this.canvas, this.probe, this.about, this.pick, this.expand] = ['select', 'b', 'canvas', '.probe', '.about', '.pick', '.expand'].map(q => this.el.querySelector(q));
       this.select.onchange = () => { chosen[slot] = this.select.value; layout(); replan(false); };
@@ -91,7 +108,7 @@
       this.algo = byId(chosen[this.slot]);
       this.select.value = chosen[this.slot];
       this.about.textContent = this.algo.about;
-      this.result = this.algo.run(world, opt);
+      this.result = solve(this.algo);
       this.reset();
     }
     reset() {
@@ -104,7 +121,7 @@
       this.top = 1;
       this.nodes = [[], []];
       if (this.result.kind === 'grid') this.state[world.start] = 1;
-      else this.nodes = [[[centre(world, world.start), -1]], [[centre(world, world.goal), -1]]];
+      else this.nodes = [[[centre(world, world.start), -1]], Planners.goalsOf(world).map(c => [centre(world, c), -1])];
       this.route = this.last = null;
     }
     seek(step) {
@@ -128,9 +145,10 @@
     get finished() { return this.done >= this.result.steps.length; }
     describe() {
       const { result: r } = this, n = this.done.toLocaleString();
-      const unit = r.kind === 'grid' ? 'cells expanded' : 'samples';
-      if (!this.finished) this.status.textContent = `${n} ${unit}`;
-      else if (r.path) this.status.textContent = `Cost ${fmt(r.cost)} after ${n} ${unit}`;
+      const unit = r.kind === 'grid' ? (mode === 'arm' ? 'poses expanded' : 'cells expanded') : 'samples';
+      if (world.trouble) this.status.textContent = world.trouble;
+      else if (!this.finished) this.status.textContent = `${n} ${unit}`;
+      else if (r.path) this.status.textContent = `Cost ${price(r.cost)} after ${n} ${unit}`;
       else this.status.textContent = r.kind === 'grid' ? 'No route exists' : `No route in ${n} samples`;
     }
     /* What to trace right now: the finished route, the best one so far, or the way back from the latest cell. */
@@ -169,6 +187,17 @@
       g.fillStyle = ink.bg; g.textAlign = 'center'; g.textBaseline = 'middle';
       g.fillText(text, x, y - h * 0.46);
     }
+    drawArm() {
+      const { result: r, g } = this, start = centre(world, world.start), busy = !this.finished && this.last;
+      const moving = r.path && move && head > plan && arm.held !== 'start';
+      // While searching, show the pose being tried right now.
+      const trying = !busy ? null : r.kind === 'grid' ? centre(world, this.last.at) : this.last.adds.length ? this.last.adds[this.last.adds.length - 1][1] : null;
+      ArmView.draw(this.canvas, g, world, ink, {
+        state: this.state, cost: this.cost, top: this.top, trees: this.nodes, sample: busy && r.kind === 'tree' ? this.last.sample : null,
+        trail: this.trail(), finished: this.finished, start, trying, hot: arm.hot, probe: arm.probe,
+        pose: moving ? Arm.along(r.path, (head - plan) / move) : start,
+      }, (x, y, size, label) => this.marker(x, y, size, label));
+    }
     draw3() {
       const { g, canvas } = this, ends = [centre(world, world.start), centre(world, world.goal)];
       const editing = tool !== LOOK, box = preview(this);
@@ -191,6 +220,7 @@
     }
     draw() {
       if (mode === '3d') { this.draw3(); return; }
+      if (mode === 'arm') { this.drawArm(); return; }
       const { g, canvas } = this, { cols, rows, cell } = world;
       const k = canvas.width / cols;
       if (!k) return;
@@ -291,14 +321,14 @@
     const near = (c, [x, y]) => Math.hypot((c % world.cols) - x, Math.floor(c / world.cols) - y) < 1.5;
 
     canvas.addEventListener('pointerdown', e => {
-      if (mode === '3d' || e.button) return;
+      if (mode !== '2d' || e.button) return;
       canvas.setPointerCapture(e.pointerId);
       const p = point(e);
       drag = { at: p, before: snapshot(), changed: false, end: near(world.start, p) ? 'start' : near(world.goal, p) ? 'goal' : null };
       stroke(p);
     });
     canvas.addEventListener('pointermove', e => {
-      if (mode === '3d') return;
+      if (mode !== '2d') return;
       const p = point(e);
       if (drag) stroke(p);
       pane.inspect(p[1] * world.cols + p[0]);
@@ -330,6 +360,7 @@
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const move = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
       if (mode === '3d') { keys3(pane, e, move); return; }
+      if (mode === 'arm') { keysArm(e, move); return; }
       const c = pane.cursor ?? world.start;
       if (move) {
         const x = Math.max(0, Math.min(world.cols - 1, (c % world.cols) + move[0]));
@@ -347,6 +378,141 @@
     canvas.addEventListener('focus', () => { if (canvas.matches(':focus-visible')) { pane.cursor ??= world.start; pane.draw(); } });
     canvas.addEventListener('blur', () => { pane.cursor = null; pane.draw(); });
     bindBuilding(pane);
+    bindArm(pane);
+  }
+
+  // ---- The arm ------------------------------------------------------------------------
+  /* held   what is being dragged: 'start', 'target', 'move' or 'size' (an obstacle), or 'pose' or 'goal' on the joint map
+   * hot    the obstacle to highlight, on the table and as the poses it blocks
+   * probe  the pose under the pointer on the joint map */
+  const arm = { held: null, hot: -1, probe: null };
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+  function setHand(p) { // put the start pose's hand at p, keeping the elbow bent the same way
+    const left = Arm.poseOf(world.start)[1] >= 0;
+    world.start = Arm.cellOf(Arm.poses(p)[left ? 0 : 1]);
+  }
+  function setTarget(p) {
+    const d = Math.hypot(...p) || 1e-6, far = clamp(d, Arm.LINKS[0] - Arm.LINKS[1] + 0.02, Arm.REACH - 0.02) / d;
+    world.target = p.map(v => v * far);
+  }
+  function place(o, [x, y]) { // on the table, but clear of the shoulder
+    x = clamp(x, -ArmView.VIEW, ArmView.VIEW); y = clamp(y, -ArmView.VIEW, ArmView.VIEW);
+    const d = Math.hypot(x, y) || 1e-6, out = Math.max(1, (o.r + Arm.BASE) / d);
+    o.x = x * out; o.y = y * out;
+  }
+
+  function bindArm(pane) {
+    const { canvas } = pane;
+    let before = null, changed = false, off = [0, 0], which = -1;
+    const frame = () => ArmView.layout(canvas.clientWidth, canvas.clientHeight);
+    const at = e => { const b = canvas.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+    /* What is under the pointer: [kind, obstacle index]. */
+    const find = (l, p) => {
+      const near = (q, r) => Math.hypot(q[0] - p[0], q[1] - p[1]) < r, spot = ArmView.read(l, ...p);
+      if (spot.map) {
+        if (near(ArmView.onMap(l, centre(world, world.start)), 15)) return ['pose', -1];
+        return [world.goals.some(c => near(ArmView.onMap(l, centre(world, c)), 15)) ? 'goal' : null, -1];
+      }
+      if (!spot.table) return [null, -1];
+      if (near(ArmView.onTable(l, Arm.joints(Arm.poseOf(world.start))[1]), 16)) return ['start', -1];
+      if (near(ArmView.onTable(l, world.target), 16)) return ['target', -1];
+      for (let i = world.obstacles.length - 1; i >= 0; i--) {
+        const o = world.obstacles[i], d = Math.hypot(spot.table[0] - o.x, spot.table[1] - o.y) * l.k, r = o.r * l.k;
+        if (d < r + 6) return [d > r - Math.min(6, r * 0.35) && tool ? 'size' : 'move', i];
+      }
+      return [null, -1];
+    };
+
+    canvas.addEventListener('pointerdown', e => {
+      if (mode !== 'arm' || e.button) return;
+      const l = frame(), p = at(e), spot = ArmView.read(l, ...p);
+      let kind;
+      [kind, which] = find(l, p);
+      before = snapshot(); changed = false; off = [0, 0];
+      if (!tool) { // erase
+        if (which < 0) return;
+        world.obstacles.splice(which, 1);
+        arm.hot = -1;
+        Arm.build(world); map = ''; record(before); edited();
+        return;
+      }
+      if (!kind && tool === WALL && spot.table) {
+        if (world.obstacles.length >= MOST) { pane.probe.textContent = `That's the limit of ${MOST} obstacles. Erase one first.`; return; }
+        const o = { x: 0, y: 0, r: 0.08 };
+        place(o, spot.table);
+        which = world.obstacles.push(o) - 1;
+        kind = 'size'; changed = true;
+        Arm.build(world); map = ''; edited();
+      }
+      if (!kind) return;
+      canvas.setPointerCapture(e.pointerId);
+      const held = kind === 'start' ? Arm.joints(Arm.poseOf(world.start))[1] : kind === 'target' ? world.target : kind === 'move' ? [world.obstacles[which].x, world.obstacles[which].y] : null;
+      if (held) off = held.map((v, i) => v - spot.table[i]); // so it doesn't jump to the pointer
+      arm.held = kind; arm.hot = which; arm.probe = null;
+      canvas.style.cursor = 'grabbing';
+      redraw();
+    });
+    canvas.addEventListener('pointermove', e => {
+      if (mode !== 'arm') return;
+      const l = frame(), p = at(e);
+      if (!arm.held) { look(l, p); return; }
+      const s = l.s, inMap = arm.held === 'pose' || arm.held === 'goal', [ox, oy] = inMap ? l.map : l.table;
+      // Stay in the square the drag began in.
+      const spot = ArmView.read({ ...l, table: inMap ? [-1e6, 0] : l.table, map: inMap ? l.map : [-1e6, 0] }, clamp(p[0], ox, ox + s - 0.01), clamp(p[1], oy, oy + s - 0.01));
+      const q = inMap ? spot.map : spot.table.map((v, i) => v + off[i]), o = world.obstacles[which];
+      if (arm.held === 'start') setHand(q);
+      else if (arm.held === 'target') setTarget(q);
+      else if (arm.held === 'move') place(o, q);
+      else if (arm.held === 'size') o.r = clamp(Math.hypot(q[0] - o.x, q[1] - o.y), 0.05, Math.min(0.9, Math.hypot(o.x, o.y) - Arm.BASE));
+      else if (arm.held === 'pose') world.start = Arm.cellOf(Arm.toPose(q));
+      else {
+        const pose = Arm.toPose(q);
+        setTarget(Arm.joints(pose)[1]);
+        if (world.elbow !== 'either') world.elbow = pose[1] >= 0 ? 'left' : 'right';
+      }
+      changed = true; map = '';
+      Arm.build(world);
+      edited();
+    });
+    const stop = () => {
+      if (mode !== 'arm' || !arm.held) return;
+      arm.held = null; arm.hot = -1;
+      canvas.style.cursor = '';
+      if (changed) record(before);
+      redraw();
+    };
+    canvas.addEventListener('pointerup', stop);
+    canvas.addEventListener('pointercancel', stop);
+    canvas.addEventListener('pointerleave', () => {
+      if (mode !== 'arm' || arm.held) return;
+      arm.hot = -1; arm.probe = null; pane.inspect(null); redraw();
+    });
+
+    function look(l, p) { // hovering links the two pictures
+      const [kind, i] = find(l, p), { map: q } = ArmView.read(l, ...p);
+      canvas.style.cursor = !tool ? (i >= 0 ? 'pointer' : 'default') : kind === 'size' ? 'nwse-resize' : kind ? 'grab' : tool === WALL && !q ? 'crosshair' : 'default';
+      arm.probe = q ?? null; arm.hot = i;
+      if (!q) pane.probe.textContent = i >= 0 ? 'The highlighted poses on the joint map are the ones this obstacle blocks.' : '';
+      else {
+        const pose = Arm.toPose(q), c = Arm.cellOf(pose), blocked = world.cell[c] === WALL;
+        if (blocked) arm.hot = world.blame[c];
+        let text = `Shoulder ${Math.round(pose[0])}°, elbow ${Math.round(pose[1])}°: `;
+        text += blocked ? 'the arm would hit the highlighted obstacle' : world.cell[c] === SLOW ? 'close to an obstacle' : 'clear';
+        if (pane.result.kind === 'grid' && pane.state[c]) text += `, cost so far ${price(pane.cost[c])}`;
+        pane.probe.textContent = text;
+      }
+      redraw();
+    }
+  }
+
+  function keysArm(e, way) { // arrows turn the start pose's joints; with Shift they move the target
+    if (!way) return;
+    e.preventDefault();
+    const before = snapshot(), n = Arm.N, x = world.start % n, y = Math.floor(world.start / n);
+    if (e.shiftKey) setTarget([world.target[0] + way[0] * 0.05, world.target[1] - way[1] * 0.05]);
+    else world.start = Planners.mod(y + way[1], n) * n + Planners.mod(x + way[0], n);
+    Arm.build(world); map = ''; record(before); edited();
   }
 
   // ---- Building in 3D ---------------------------------------------------------------
@@ -550,13 +716,15 @@
   // ---- Planning and playback ---------------------------------------------------
   const sizes = new ResizeObserver(() => {
     for (const p of panes) {
-      const w = Math.round(p.canvas.clientWidth * devicePixelRatio);
-      if (!w || p.canvas.width === w) continue;
-      p.canvas.width = w;
-      p.canvas.height = Math.round((w * 25) / 41);
-      if (p.result) p.draw();
+      if (fit(p) && p.result) p.draw();
     }
   });
+  function fit({ canvas }) { // match the canvas to its size on the page; true if that changed it
+    const w = Math.round(canvas.clientWidth * devicePixelRatio), h = Math.round(canvas.clientHeight * devicePixelRatio);
+    if (!w || (canvas.width === w && canvas.height === h)) return false;
+    canvas.width = w; canvas.height = h;
+    return true;
+  }
   const panes = [];
   panes.push(new Pane(0), new Pane(1));
   $('panes').append(...panes.map(p => p.el));
@@ -578,6 +746,7 @@
       p.expand.querySelector('path').setAttribute('d', alone ? 'M7 2v5H2M11 2v5h5M7 16v-5H2M11 16v-5h5' : 'M2 7V2h5M16 7V2h-5M2 11v5h5M16 11v5h-5');
     }
     document.body.classList.toggle('full', full);
+    document.body.classList.toggle('solo', full && (one || solo !== null));
     $('full').textContent = full ? 'Exit full screen' : one ? 'Full screen' : 'Both full screen';
   }
 
@@ -596,10 +765,19 @@
   }
   document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && full) leave(); });
 
+  /* In arm mode the arm carries out the route once every search is done. That part of the timeline
+   * is move steps long and starts at plan. */
+  let plan = 0, move = 0;
+  const nothing = a => ({ kind: a.kind, steps: [], path: null, cost: null, length: null });
+  const solve = a => (world.trouble ? nothing(a) : a.run(world, opt));
+  const price = cost => (mode === 'arm' ? `${Math.round(cost * Arm.UNIT).toLocaleString()}°` : fmt(cost));
+
   /* Rerun the planners. toEnd shows the finished route at once; otherwise playback restarts. */
   function replan(toEnd = true) {
     for (const p of live()) p.load();
-    max = Math.max(...live().map(p => p.result.steps.length));
+    plan = Math.max(...live().map(p => p.result.steps.length));
+    move = mode === 'arm' && live().some(p => p.result.path?.length > 1) ? Math.max(180, Math.round(plan / 4)) : 0;
+    max = plan + move;
     $('time').max = max;
     if (toEnd) { playing = false; show(max); }
     else { show(0); play(true); }
@@ -625,9 +803,9 @@
   function show(step) {
     head = Math.max(0, Math.min(max, step));
     const whole = Math.floor(head);
-    for (const p of live()) p.seek(whole);
+    for (const p of live()) p.seek(Math.min(whole, plan));
     $('time').value = whole;
-    $('count').textContent = `${whole.toLocaleString()} / ${max.toLocaleString()}`;
+    $('count').textContent = whole > plan ? `Moving ${Math.round(((whole - plan) / move) * 100)}%` : `${whole.toLocaleString()} / ${plan.toLocaleString()}`;
     $('back').disabled = whole === 0;
     $('next').disabled = whole === max;
     $('play').textContent = playing ? 'Pause' : whole === max ? 'Replay' : 'Play';
@@ -642,7 +820,8 @@
   }
   function tick(now) {
     if (!playing) return;
-    const rate = 4 * 10 ** (speed / 36); // steps per second: 4 to about 2,400
+    let rate = 4 * 10 ** (speed / 36); // steps per second: 4 to about 2,400
+    if (head >= plan) rate = (move / 4) * clamp(speed / 55, 0.25, 2); // the arm moves for about 4 seconds
     const next = head + (Math.max(0, Math.min(100, now - before)) / 1000) * rate;
     before = now;
     if (next >= max) playing = false;
@@ -652,15 +831,15 @@
 
   // ---- Comparison table ----------------------------------------------------------
   function table() {
-    const all = list.map(a => ({ a, r: a.run(world, opt) }));
+    const all = list.map(a => ({ a, r: solve(a) }));
     const costs = all.filter(o => o.r.path).map(o => o.r.cost), best = Math.min(...costs);
     // One terrible route (depth-first) must not flatten every other bar.
-    const topCost = Math.min(Math.max(...costs), best * 3), topSteps = Math.max(...all.map(o => o.r.steps.length));
+    const topCost = Math.min(Math.max(...costs), best * 3), topSteps = Math.max(1, ...all.map(o => o.r.steps.length));
     $('rows').innerHTML = all.map(({ a, r }) => {
       const n = r.steps.length;
       const cost = r.path
-        ? `<div class="meter ${r.cost < best + 1e-6 ? 'best' : ''}">${fmt(r.cost)}<i style="width:${Math.min(100, (r.cost / topCost) * 100)}%"></i></div>`
-        : a.kind === 'grid' ? 'No route exists' : `No route in ${n.toLocaleString()} samples`;
+        ? `<div class="meter ${r.cost < best + 1e-6 ? 'best' : ''}">${price(r.cost)}<i style="width:${Math.min(100, (r.cost / topCost) * 100)}%"></i></div>`
+        : world.trouble ? '–' : a.kind === 'grid' ? 'No route exists' : `No route in ${n.toLocaleString()} samples`;
       return `<tr><td><button data-algo="${a.id}">${a.name}</button></td><td>${cost}</td>
         <td><div class="meter">${n.toLocaleString()}<i style="width:${(n / topSteps) * 100}%"></i></div></td></tr>`;
     }).join('');
@@ -682,10 +861,13 @@
     base: 'Let go when the shape is right.',
     pullAdd: 'Now move to set how far it goes, then click. Esc cancels.',
     pullErase: 'Now move to set how deep to cut, then click. Esc cancels.',
+    arm: 'Drag an obstacle to move it, or its edge to resize it. Drag S or G, on the table or on the joint map.',
+    armAdd: 'Press on the table and drag to add a round obstacle.',
+    armErase: 'Click an obstacle to remove it.',
     keys: 'Move to the opposite corner and press Enter. Esc cancels.',
   };
   function hint() {
-    const now = mode === '2d' ? '2d' : tool === LOOK ? 'look' : !build ? (tool ? 'add' : 'erase')
+    const now = mode === '2d' ? '2d' : mode === 'arm' ? (tool === LOOK ? 'arm' : tool ? 'armAdd' : 'armErase') : tool === LOOK ? 'look' : !build ? (tool ? 'add' : 'erase')
       : build.stage === 'pull' ? (tool ? 'pullAdd' : 'pullErase') : build.stage;
     $('hint').textContent = hints[now];
   }
@@ -696,10 +878,22 @@
     const three = mode === '3d', look = three && tool === LOOK;
     document.body.classList.toggle('three', three);
     document.body.classList.toggle('look', look);
-    for (const el of document.querySelectorAll('.slow-name')) el.textContent = three ? 'Slow air' : 'Slow ground';
+    const isArm = mode === 'arm', say = (id, words) => { $(id).textContent = words[mode]; };
+    document.body.classList.toggle('arm', isArm);
+    for (const el of document.querySelectorAll('.slow-name')) el.textContent = { '2d': 'Slow ground', '3d': 'Slow air', arm: 'Near an obstacle' }[mode];
+    say('slowcost', { '2d': 'Slow ground cost', '3d': 'Slow air cost', arm: 'Cost near obstacles' });
+    say('looktool', { '2d': 'Rotate', '3d': 'Rotate', arm: 'Move' });
+    say('walltool', { '2d': 'Wall', '3d': 'Wall', arm: 'Add obstacle' });
+    say('costnote', {
+      '2d': 'Cost counts one per cell of open ground and more on slow ground.',
+      '3d': 'Cost counts one per cell of open air and more in slow air.',
+      arm: 'Cost is how far the arm turns, measured in degrees along the route on the joint map, not how far the hand travels.',
+    });
+    $('slow').min = isArm ? 1 : 2;
+    if (isArm) $('elbow').value = world.elbow;
     document.body.classList.toggle('adding', three && tool > 0);
     hint();
-    $('ways').textContent = three ? '26' : 'eight';
+    say('ways', { '2d': 'eight', '3d': '26', arm: 'eight' });
     if (three) {
       const height = c => Math.floor(c / (world.cols * world.rows)) + 1;
       for (const [id, out, v] of [['cut', 'cutout', cut], ['starth', 'startout', height(world.start)], ['goalh', 'goalout', height(world.goal)]]) {
@@ -712,7 +906,8 @@
     }
     $('undo').disabled = !undo.length;
     $('redo').disabled = !redo.length;
-    const units = { slow: v => `${v}×`, weight: v => `${v}×`, samples: v => v.toLocaleString(), step: v => `${v} cells`, bias: v => `${Math.round(v * 100)}%`, radius: v => `${v} cells` };
+    const span = v => (isArm ? `${v * Arm.UNIT}°` : `${v} cells`);
+    const units = { slow: v => (isArm && v === 1 ? 'off' : `${v}×`), weight: v => `${v}×`, samples: v => v.toLocaleString(), step: span, bias: v => `${Math.round(v * 100)}%`, radius: span };
     for (const o of document.querySelectorAll('fieldset output[for]')) {
       const id = o.htmlFor[0], v = id === 'slow' ? world.slow : opt[id];
       o.textContent = units[id](v);
@@ -730,7 +925,8 @@
     if (!m) return;
     remember();
     mapSeed = m === map ? mapSeed + 1 : 1; // pressing the same map again deals a new one
-    world = { ...make(mode, m, mapSeed), slow: world.slow };
+    world = { ...make(mode, m, mapSeed), slow: world.slow, elbow: world.elbow };
+    if (mode === 'arm') Arm.build(world);
     version++;
     if (m !== map) cut = firstCut[m] ?? 12;
     build = hover = null; base = 0;
@@ -738,7 +934,11 @@
     replan(false);
   };
   $('tools').onclick = e => { if (e.target.dataset.tool) { build = hover = null; tool = +e.target.dataset.tool; refresh(); redraw(); } };
-  $('clear').onclick = () => { remember(); world.cell.fill(0); version++; map = ''; replan(); };
+  $('clear').onclick = () => {
+    remember();
+    if (mode === 'arm') { world.obstacles = []; Arm.build(world); } else world.cell.fill(0);
+    version++; map = ''; replan();
+  };
   function step(from, to) {
     if (!from.length) return;
     build = hover = null;
@@ -775,7 +975,7 @@
 
   /* The address picks the mode, so #3d can be linked to. */
   async function go() {
-    let want = location.hash === '#3d' ? '3d' : '2d';
+    let want = { '#3d': '3d', '#arm': 'arm' }[location.hash] ?? '2d';
     const links = document.querySelectorAll('nav a');
     const mark = () => { for (const a of links) { if (a.hash === `#${mode}`) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); } };
     $('fault').hidden = true;
@@ -788,7 +988,11 @@
         $('fault').hidden = false;
         history.replaceState(null, '', '#2d');
         want = '2d';
-        if (max && mode === '2d') { links[1].textContent = '3D'; return; } // 2D is still on screen
+        if (max && mode !== '3d') { // the last mode is still on screen
+          history.replaceState(null, '', `#${mode}`);
+          links[1].textContent = '3D';
+          return;
+        }
       }
       links[1].textContent = '3D';
       if (want === '3d' && location.hash !== '#3d') return; // changed their mind while it loaded
@@ -799,20 +1003,24 @@
       mode = want;
       if (kept[mode]) adopt(kept[mode]); else open(mode);
       build = hover = null; base = 0;
-      for (const p of panes) { p.cursor = null; p.inspect(null); }
+      Object.assign(arm, { held: null, hot: -1, probe: null });
+      for (const p of panes) { p.cursor = null; p.inspect(null); p.canvas.style.cursor = ''; }
     }
     mark();
-    $('maps').innerHTML = Planners[mode === '3d' ? 'spaces' : 'maps'].map(m => `<button data-map="${m}">${mapNames[m]}</button>`).join('');
+    $('maps').innerHTML = names[mode].map(m => `<button data-map="${m}">${mapNames[m]}</button>`).join('');
     $('speed').value = speed;
     playing = false;
     layout();
+    refresh(); // sets the shape of the canvases
+    for (const p of live()) fit(p);
     replan(still.matches);
   }
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   addEventListener('hashchange', go);
 
   for (const id of ['weight', 'samples', 'step', 'bias', 'radius']) $(id).oninput = e => { opt[id] = +e.target.value; edited(); };
-  $('slow').oninput = e => { world.slow = +e.target.value; edited(); };
+  $('slow').oninput = e => { world.slow = +e.target.value; if (mode === 'arm') Arm.build(world); edited(); };
+  $('elbow').onchange = e => { remember(); world.elbow = e.target.value; Arm.build(world); replan(); };
   $('heuristic').onchange = e => { opt.heuristic = e.target.value; replan(); };
   $('diagonal').onchange = e => { opt.diagonal = e.target.checked; replan(); };
   $('reseed').onclick = () => { opt.seed = (opt.seed * 31 + 17) % 1e6; replan(false); };

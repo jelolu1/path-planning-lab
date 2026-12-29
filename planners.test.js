@@ -116,3 +116,61 @@ test('3D: a goal sealed on all six faces is unreachable', () => {
   for (const d of [1, w.cols, w.cols * w.rows]) w.cell[w.goal + d] = w.cell[w.goal - d] = P.WALL;
   for (const a of P.list) assert.strictEqual(run(a.id, w, { samples: 500 }).path, null, a.id);
 });
+
+// ---- Arm ---------------------------------------------------------------------
+const Arm = require('./arm.js');
+
+test('Arm: hand positions and poses are inverses', () => {
+  for (const p of [[1.3, 0.4], [-0.9, 1.1], [0.2, -0.5], [-1.9, 0]]) for (const pose of Arm.poses(p)) {
+    const hand = Arm.joints(pose)[1];
+    close(hand[0], p[0]); close(hand[1], p[1]);
+    const back = Arm.toPose(Arm.toPoint(pose));
+    close(Math.cos((back[0] - pose[0]) * Math.PI / 180), 1); close(back[1], pose[1]);
+  }
+});
+
+for (const m of Arm.scenes) test(`Arm: no planned movement touches an obstacle, checked every half degree (${m})`, () => {
+  for (let seed = 1; seed <= 4; seed++) {
+    const w = Arm.make(m, seed);
+    assert.strictEqual(w.trouble, '', `${m} #${seed}`);
+    for (const a of P.list) {
+      const r = run(a.id, w, { step: 3, radius: 6 });
+      if (!r.path) { assert.strictEqual(a.kind, 'tree', `${a.id} on ${m} #${seed}`); continue; }
+      assert.deepStrictEqual(r.path[0], P.centre(w, w.start));
+      assert.ok(w.goals.some(c => String(P.centre(w, c)) === String(r.path[r.path.length - 1])), a.id);
+      for (let k = 1; k < r.path.length; k++) {
+        const [p, q] = [r.path[k - 1], r.path[k]], dx = P.short(q[0] - p[0], Arm.N), dy = P.short(q[1] - p[1], Arm.N);
+        const n = Math.ceil(Math.hypot(dx, dy) * Arm.UNIT * 2);
+        for (let i = 0; i <= n; i++) {
+          const [room] = Arm.clearance(Arm.toPose([p[0] + (dx * i) / n, p[1] + (dy * i) / n]), w.obstacles);
+          assert.ok(room >= 0, `${a.id} on ${m} #${seed} overlaps by ${-room}`);
+        }
+      }
+    }
+  }
+});
+
+test('Arm: following a route starts and ends where the route does', () => {
+  const w = Arm.make('posts'), { path } = run('astar', w);
+  assert.deepStrictEqual(Arm.along(path, 0), path[0]);
+  Arm.along(path, 1).forEach((v, i) => close(v, path[path.length - 1][i]));
+});
+
+test('Arm: A* matches Dijkstra across the wrapped edges and with two goals', () => {
+  for (const m of Arm.scenes) for (let seed = 1; seed <= 4; seed++) for (const slow of [1, 4]) {
+    const w = Arm.make(m, seed);
+    w.slow = slow; Arm.build(w);
+    const d = run('dijkstra', w).cost;
+    close(run('astar', w).cost, d);
+    // Two goals: the answer is the better of planning to each on its own.
+    close(Math.min(...w.goals.map(g => run('dijkstra', { ...w, goals: [g] }).cost ?? Infinity)), d);
+  }
+});
+
+test('Arm: angles take the short way round', () => {
+  const w = Arm.make('clear');
+  w.start = Arm.cellOf([172, 40]); w.goals = [Arm.cellOf([-172, 40])];
+  for (const a of ['astar', 'dijkstra', 'theta', 'bfs']) assert.ok(run(a, w).cost <= 4, a);
+  assert.ok(run('rrtstar', w).cost < 6);
+  close(P.lineCost(w, [71, 10.5, 0.5], [2, 10.5, 0.5]), 3);
+});
