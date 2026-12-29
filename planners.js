@@ -1,13 +1,15 @@
 /* Path planners. No DOM here, so this file also runs under Node (see planners.test.js).
  *
- * A world is { cols, rows, cell, start, goal, slow }:
- *   cell   Uint8Array of FREE / WALL / SLOW, indexed y * cols + x
- *   slow   cost of crossing one unit of slow ground (free ground costs 1)
+ * A world is { cols, rows, layers, cell, start, goal, slow }:
+ *   layers 1 for a flat map, more for a 3D space (z is height)
+ *   cell   Uint8Array of FREE / WALL / SLOW, indexed (z * rows + y) * cols + x
+ *   slow   cost of crossing one unit of slow space (free space costs 1)
+ * Points are always [x, y, z]. On a flat map z stays at 0.5.
  *
  * Every planner returns { kind, steps, path, cost, length }. `steps` is a full recording,
  * one entry per iteration, so the page can play, pause and scrub without rerunning anything.
  *   grid step: { at, opens: [[cell, parent, g, h], ...] }
- *   tree step: { sample: [x, y], adds: [[id, x, y, parent, tree], ...], rewires: [[id, parent], ...], path? }
+ *   tree step: { sample: point, adds: [[id, point, parent, tree], ...], rewires: [[id, parent], ...], path? }
  *
  * Cost is the integral of ground cost along the route. Grid and sampling planners share
  * that one definition (lineCost), which is what makes their numbers comparable.
@@ -60,44 +62,64 @@ const Planners = (() => {
     }
   }
 
-  /* Cost of the straight segment, or Infinity if it hits a wall or leaves the map.
-   * Squeezing through the shared corner of a wall counts as a hit. */
-  function lineCost(w, x0, y0, x1, y1) {
-    const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy);
-    const sx = Math.sign(dx), sy = Math.sign(dy);
-    let cx = Math.floor(x0), cy = Math.floor(y0), t = 0, sum = 0;
-    let tx = sx ? (sx > 0 ? cx + 1 - x0 : x0 - cx) / Math.abs(dx) : Infinity;
-    let ty = sy ? (sy > 0 ? cy + 1 - y0 : y0 - cy) / Math.abs(dy) : Infinity;
-    const at = (x, y) => (x < 0 || y < 0 || x >= w.cols || y >= w.rows ? WALL : w.cell[y * w.cols + x]);
+  /* Cost of the straight segment from a to b, or Infinity if it hits a wall or leaves the map.
+   * Squeezing through the shared edge or corner of a wall counts as a hit. */
+  function lineCost(w, a, b) {
+    const { cols, rows, layers, cell } = w;
+    const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    const sx = Math.sign(dx), sy = Math.sign(dy), sz = Math.sign(dz);
+    const ix = 1 / Math.abs(dx), iy = 1 / Math.abs(dy), iz = 1 / Math.abs(dz); // Infinity when still
+    let x = Math.floor(a[0]), y = Math.floor(a[1]), z = Math.floor(a[2]), t = 0, sum = 0;
+    let tx = sx ? (sx > 0 ? x + 1 - a[0] : a[0] - x) * ix : Infinity;
+    let ty = sy ? (sy > 0 ? y + 1 - a[1] : a[1] - y) * iy : Infinity;
+    let tz = sz ? (sz > 0 ? z + 1 - a[2] : a[2] - z) * iz : Infinity;
+    const at = (x, y, z) => (x < 0 || y < 0 || z < 0 || x >= cols || y >= rows || z >= layers ? WALL : cell[(z * rows + y) * cols + x]);
     for (;;) {
-      const c = at(cx, cy);
+      const c = at(x, y, z);
       if (c === WALL) return Infinity;
-      const next = Math.min(tx, ty, 1);
+      const first = Math.min(tx, ty, tz), next = Math.min(first, 1);
       sum += (next - t) * (c === SLOW ? w.slow : 1);
       if (next >= 1 - EPS) return sum * len;
       t = next;
-      if (Math.abs(tx - ty) < EPS) {
-        if (at(cx + sx, cy) === WALL || at(cx, cy + sy) === WALL) return Infinity;
-        cx += sx; cy += sy; tx += 1 / Math.abs(dx); ty += 1 / Math.abs(dy);
-      } else if (tx < ty) { cx += sx; tx += 1 / Math.abs(dx); }
-      else { cy += sy; ty += 1 / Math.abs(dy); }
+      // Usually one axis crosses here. If several do at once, every cell touching the corner must be open.
+      const mx = tx - first < EPS ? sx : 0, my = ty - first < EPS ? sy : 0, mz = tz - first < EPS ? sz : 0;
+      if (!cornerOpen(at, x, y, z, mx, my, mz)) return Infinity;
+      if (mx) { x += sx; tx += ix; }
+      if (my) { y += sy; ty += iy; }
+      if (mz) { z += sz; tz += iz; }
     }
   }
 
+  function cornerOpen(at, x, y, z, mx, my, mz) {
+    if ((mx !== 0) + (my !== 0) + (mz !== 0) < 2) return true;
+    if (mx && at(x + mx, y, z) === WALL) return false;
+    if (my && at(x, y + my, z) === WALL) return false;
+    if (mz && at(x, y, z + mz) === WALL) return false;
+    if (!(mx && my && mz)) return true;
+    return at(x + mx, y + my, z) !== WALL && at(x + mx, y, z + mz) !== WALL && at(x, y + my, z + mz) !== WALL;
+  }
+
   const heuristics = {
-    octile: (dx, dy) => Math.max(dx, dy) + (Math.SQRT2 - 1) * Math.min(dx, dy),
-    euclidean: (dx, dy) => Math.hypot(dx, dy),
-    manhattan: (dx, dy) => dx + dy,
-    chebyshev: (dx, dy) => Math.max(dx, dy),
+    octile: (dx, dy, dz) => {
+      const hi = Math.max(dx, dy, dz), lo = Math.min(dx, dy, dz), mid = dx + dy + dz - hi - lo;
+      return hi + (Math.SQRT2 - 1) * mid + (Math.sqrt(3) - Math.SQRT2) * lo;
+    },
+    euclidean: (dx, dy, dz) => Math.sqrt(dx * dx + dy * dy + dz * dz),
+    manhattan: (dx, dy, dz) => dx + dy + dz,
+    chebyshev: (dx, dy, dz) => Math.max(dx, dy, dz),
   };
 
-  const centre = (w, c) => [(c % w.cols) + 0.5, Math.floor(c / w.cols) + 0.5];
+  const centre = (w, c) => {
+    const flat = w.cols * w.rows, z = Math.floor(c / flat), r = c - z * flat;
+    return [(r % w.cols) + 0.5, Math.floor(r / w.cols) + 0.5, z + 0.5];
+  };
+  const distance = (a, b) => Math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2);
 
   function finish(w, kind, steps, path) {
     let cost = 0, length = 0;
     for (let i = 1; path && i < path.length; i++) {
-      cost += lineCost(w, ...path[i - 1], ...path[i]);
-      length += Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]);
+      cost += lineCost(w, path[i - 1], path[i]);
+      length += distance(path[i - 1], path[i]);
     }
     return { kind, steps, path, cost: path ? cost : null, length: path ? length : null };
   }
@@ -108,19 +130,34 @@ const Planners = (() => {
     return path.reverse();
   }
 
-  const MOVES = [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, 1], [-1, -1], [1, -1]];
-  function neighbours(w, c, diagonal) { // [[cell, edge cost], ...]
-    const [x, y] = centre(w, c), out = [];
-    for (let i = 0; i < (diagonal ? 8 : 4); i++) {
-      const cost = lineCost(w, x, y, x + MOVES[i][0], y + MOVES[i][1]);
-      if (cost < Infinity) out.push([c + MOVES[i][0] + MOVES[i][1] * w.cols, cost]);
+  /* Straight moves first, then diagonals across a face, then across a corner. */
+  const FLAT = [[1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0], [1, 1, 0], [-1, 1, 0], [-1, -1, 0], [1, -1, 0]];
+  const SPACE = [...FLAT.slice(0, 4), [0, 0, 1], [0, 0, -1]];
+  for (let z = -1; z <= 1; z++) for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) {
+    if (Math.abs(x) + Math.abs(y) + Math.abs(z) === 2) SPACE.push([x, y, z]);
+  }
+  for (const z of [-1, 1]) for (const y of [-1, 1]) for (const x of [-1, 1]) SPACE.push([x, y, z]);
+  for (const m of [...FLAT, ...SPACE]) m[3] = Math.hypot(m[0], m[1], m[2]);
+
+  /* [[cell, edge cost], ...]. Same answer as lineCost between the two centres, but much faster. */
+  function neighbours(w, c, diagonal) {
+    const { cols, rows, layers, cell } = w, moves = layers > 1 ? SPACE : FLAT, out = [];
+    const flat = cols * rows, z = Math.floor(c / flat), y = Math.floor((c - z * flat) / cols), x = c - z * flat - y * cols;
+    const at = (x, y, z) => cell[(z * rows + y) * cols + x], here = cell[c] === SLOW ? w.slow : 1;
+    const count = diagonal ? moves.length : layers > 1 ? 6 : 4;
+    for (let i = 0; i < count; i++) {
+      const [mx, my, mz, len] = moves[i], nx = x + mx, ny = y + my, nz = z + mz;
+      if (nx < 0 || ny < 0 || nz < 0 || nx >= cols || ny >= rows || nz >= layers) continue;
+      const n = (nz * rows + ny) * cols + nx;
+      if (cell[n] === WALL || !cornerOpen(at, x, y, z, mx, my, mz)) continue;
+      out.push([n, len * (here + (cell[n] === SLOW ? w.slow : 1)) / 2]);
     }
     return out;
   }
 
   /* Breadth-first (queue) and depth-first (stack). Neither looks at cost. */
   function blind(w, opt, stack) {
-    const n = w.cols * w.rows, parent = new Int32Array(n).fill(-1), g = new Float64Array(n);
+    const n = w.cell.length, parent = new Int32Array(n).fill(-1), g = new Float64Array(n);
     const seen = new Uint8Array(n), closed = new Uint8Array(n), steps = [], list = [w.start];
     seen[w.start] = 1;
     for (let head = 0; stack ? list.length : head < list.length;) {
@@ -144,10 +181,10 @@ const Planners = (() => {
 
   /* Dijkstra, greedy, A* and Theta* differ only in priority and in which parents they consider. */
   function bestFirst(w, opt, { useG = true, weight = 1, anyAngle = false }) {
-    const n = w.cols * w.rows, parent = new Int32Array(n).fill(-1), g = new Float64Array(n).fill(Infinity);
+    const n = w.cell.length, parent = new Int32Array(n).fill(-1), g = new Float64Array(n).fill(Infinity);
     const closed = new Uint8Array(n), steps = [], heap = new Heap();
-    const [gx, gy] = centre(w, w.goal), dist = heuristics[opt.heuristic] || heuristics.octile;
-    const h = c => { const [x, y] = centre(w, c); return dist(Math.abs(x - gx), Math.abs(y - gy)); };
+    const [gx, gy, gz] = centre(w, w.goal), dist = heuristics[opt.heuristic] || heuristics.octile;
+    const h = c => { const [x, y, z] = centre(w, c); return dist(Math.abs(x - gx), Math.abs(y - gy), Math.abs(z - gz)); };
     const push = c => heap.push([(useG ? g[c] : 0) + weight * h(c), useG ? -g[c] : 0, c, g[c]]);
     g[w.start] = 0;
     push(w.start);
@@ -162,7 +199,7 @@ const Planners = (() => {
         if (!useG && g[c] < Infinity) continue; // greedy keeps the first parent it finds
         let best = g[at] + cost, from = at;
         if (anyAngle && parent[at] >= 0) {
-          const p = parent[at], direct = g[p] + lineCost(w, ...centre(w, p), ...centre(w, c));
+          const p = parent[at], direct = g[p] + lineCost(w, centre(w, p), centre(w, c));
           if (direct <= best + EPS) { best = direct; from = p; }
         }
         if (best >= g[c] - EPS) continue;
@@ -177,24 +214,23 @@ const Planners = (() => {
   }
 
   class Tree {
-    constructor(root, id) { this.id = id; this.x = [root[0]]; this.y = [root[1]]; this.parent = [-1]; this.cost = [0]; this.kids = [[]]; }
-    get size() { return this.x.length; }
-    at(i) { return [this.x[i], this.y[i]]; }
-    add(x, y, p, edge) {
-      this.x.push(x); this.y.push(y); this.parent.push(p); this.cost.push(this.cost[p] + edge); this.kids.push([]);
+    constructor(root, id) { this.id = id; this.at = [root]; this.parent = [-1]; this.cost = [0]; this.kids = [[]]; }
+    get size() { return this.at.length; }
+    add(point, p, edge) {
+      this.at.push(point); this.parent.push(p); this.cost.push(this.cost[p] + edge); this.kids.push([]);
       return this.kids[p].push(this.size - 1), this.size - 1;
     }
-    nearest(x, y) {
+    nearest([x, y, z]) {
       let best = 0, d = Infinity;
       for (let i = 0; i < this.size; i++) {
-        const e = (this.x[i] - x) ** 2 + (this.y[i] - y) ** 2;
+        const q = this.at[i], e = (q[0] - x) ** 2 + (q[1] - y) ** 2 + (q[2] - z) ** 2;
         if (e < d) { d = e; best = i; }
       }
       return best;
     }
-    within(x, y, r) {
+    within(point, r) {
       const out = [];
-      for (let i = 0; i < this.size; i++) if ((this.x[i] - x) ** 2 + (this.y[i] - y) ** 2 <= r * r) out.push(i);
+      for (let i = 0; i < this.size; i++) if (distance(this.at[i], point) <= r) out.push(i);
       return out;
     }
     move(i, p, edge) { // reparent, then pass the saving on to every descendant
@@ -205,52 +241,57 @@ const Planners = (() => {
       const saved = this.cost[p] + edge - this.cost[i], todo = [i];
       while (todo.length) { const j = todo.pop(); this.cost[j] += saved; todo.push(...this.kids[j]); }
     }
-    trace(i) { const out = []; for (; i >= 0; i = this.parent[i]) out.push(this.at(i)); return out.reverse(); }
+    trace(i) { const out = []; for (; i >= 0; i = this.parent[i]) out.push(this.at[i]); return out.reverse(); }
   }
 
-  function steer([x0, y0], x, y, step) {
-    const d = Math.hypot(x - x0, y - y0);
-    return d <= step ? [x, y] : [x0 + ((x - x0) * step) / d, y0 + ((y - y0) * step) / d];
+  function steer(from, to, step) {
+    const d = distance(from, to);
+    return d <= step ? to : from.map((v, i) => v + ((to[i] - v) * step) / d);
   }
 
   function sampler(w, opt) {
     const rnd = random(opt.seed), goal = centre(w, w.goal);
-    return bias => (rnd() < bias ? goal : [rnd() * w.cols, rnd() * w.rows]);
+    return bias => (rnd() < bias ? goal : [rnd() * w.cols, rnd() * w.rows, w.layers > 1 ? rnd() * w.layers : 0.5]);
+  }
+
+  /* RRT* needs a rewiring radius that shrinks as (log n / n)^(1/d); this is its constant for d dimensions. */
+  function shrink(w) {
+    const d = w.layers > 1 ? 3 : 2, ball = d === 3 ? (4 / 3) * Math.PI : Math.PI;
+    const gamma = 2 * (1 + 1 / d) ** (1 / d) * ((w.cols * w.rows * w.layers) / ball) ** (1 / d);
+    return n => gamma * (Math.log(n) / n) ** (1 / d);
   }
 
   /* RRT stops at the first route. RRT* spends its whole sample budget improving it. */
   function rrt(w, opt, star) {
-    const goal = centre(w, w.goal), tree = new Tree(centre(w, w.start), 0), draw = sampler(w, opt);
+    const goal = centre(w, w.goal), tree = new Tree(centre(w, w.start), 0), draw = sampler(w, opt), radius = shrink(w);
     const steps = [], ends = []; // ends: nodes that see the goal, as [node, edge cost]
-    const gamma = 2 * Math.sqrt(1.5) * Math.sqrt((w.cols * w.rows) / Math.PI);
     let best = Infinity, path = null;
     for (let k = 0; k < opt.samples; k++) {
       const sample = draw(opt.bias), step = { sample, adds: [], rewires: [] };
       steps.push(step);
-      let p = tree.nearest(...sample);
-      const [x, y] = steer(tree.at(p), ...sample, opt.step);
-      let edge = lineCost(w, ...tree.at(p), x, y);
-      if (edge === Infinity || Math.hypot(x - tree.x[p], y - tree.y[p]) < EPS) continue;
+      let p = tree.nearest(sample);
+      const point = steer(tree.at[p], sample, opt.step);
+      let edge = lineCost(w, tree.at[p], point);
+      if (edge === Infinity || distance(point, tree.at[p]) < EPS) continue;
       let near = [];
       if (star) {
-        const r = Math.min(opt.radius, gamma * Math.sqrt(Math.log(tree.size + 1) / (tree.size + 1)));
-        near = tree.within(x, y, r).map(i => [i, lineCost(w, ...tree.at(i), x, y)]);
+        near = tree.within(point, Math.min(opt.radius, radius(tree.size + 1))).map(i => [i, lineCost(w, tree.at[i], point)]);
         for (const [i, c] of near) if (tree.cost[i] + c < tree.cost[p] + edge - EPS) { p = i; edge = c; }
       }
-      const id = tree.add(x, y, p, edge);
-      step.adds.push([id, x, y, p, 0]);
+      const id = tree.add(point, p, edge);
+      step.adds.push([id, point, p, 0]);
       for (const [i, c] of near) {
         if (tree.cost[id] + c < tree.cost[i] - EPS) { tree.move(i, id, c); step.rewires.push([i, id]); }
       }
-      if (Math.hypot(goal[0] - x, goal[1] - y) <= opt.step) {
-        const c = lineCost(w, x, y, ...goal);
+      if (distance(goal, point) <= opt.step) {
+        const c = lineCost(w, point, goal);
         if (c < Infinity) ends.push([id, c]);
       }
       let end = -1;
       for (const [i, c] of ends) if (tree.cost[i] + c < best - EPS) { best = tree.cost[i] + c; end = i; }
       if (end >= 0) {
         path = tree.trace(end);
-        if (Math.hypot(tree.x[end] - goal[0], tree.y[end] - goal[1]) > EPS) path.push(goal);
+        if (distance(tree.at[end], goal) > EPS) path.push(goal);
         step.path = path;
         if (!star) break;
       }
@@ -261,26 +302,25 @@ const Planners = (() => {
   /* Two trees. One grows towards a sample, the other then runs straight at the new node. */
   function rrtConnect(w, opt) {
     const trees = [new Tree(centre(w, w.start), 0), new Tree(centre(w, w.goal), 1)], draw = sampler(w, opt), steps = [];
-    const grow = (t, x, y, step) => {
-      const p = t.nearest(x, y), [nx, ny] = steer(t.at(p), x, y, opt.step);
-      const edge = lineCost(w, ...t.at(p), nx, ny);
-      if (edge === Infinity || Math.hypot(nx - t.x[p], ny - t.y[p]) < EPS) return -1;
-      const id = t.add(nx, ny, p, edge);
-      step.adds.push([id, nx, ny, p, t.id]);
+    const grow = (t, to, step) => {
+      const p = t.nearest(to), point = steer(t.at[p], to, opt.step), edge = lineCost(w, t.at[p], point);
+      if (edge === Infinity || distance(point, t.at[p]) < EPS) return -1;
+      const id = t.add(point, p, edge);
+      step.adds.push([id, point, p, t.id]);
       return id;
     };
     for (let k = 0; k < opt.samples; k++) {
       const [a, b] = k % 2 ? [trees[1], trees[0]] : trees;
       const sample = draw(0), step = { sample, adds: [], rewires: [] };
       steps.push(step);
-      const i = grow(a, ...sample, step);
+      const i = grow(a, sample, step);
       if (i < 0) continue;
-      const [x, y] = a.at(i);
+      const target = a.at[i];
       for (;;) {
-        const near = b.nearest(x, y);
-        let j = Math.hypot(b.x[near] - x, b.y[near] - y) < EPS ? near : grow(b, x, y, step);
+        const near = b.nearest(target);
+        const j = distance(b.at[near], target) < EPS ? near : grow(b, target, step);
         if (j < 0) break;
-        if (Math.hypot(b.x[j] - x, b.y[j] - y) >= EPS) continue;
+        if (distance(b.at[j], target) >= EPS) continue;
         const [s, g] = a.id === 0 ? [a.trace(i), b.trace(j)] : [b.trace(j), a.trace(i)];
         step.path = s.concat(g.reverse().slice(1));
         return finish(w, 'tree', steps, step.path);
@@ -299,7 +339,7 @@ const Planners = (() => {
     { id: 'theta', name: 'Theta*', kind: 'grid', run: (w, o) => bestFirst(w, o, { weight: o.weight, anyAngle: true }),
       about: 'A* that links a cell straight to its grandparent when nothing blocks the view, so routes turn at any angle.' },
     { id: 'bfs', name: 'Breadth-first', kind: 'grid', run: (w, o) => blind(w, o, false),
-      about: 'Explores in rings of equal move count. Finds the fewest moves, but does not know that slow ground or diagonals cost more.' },
+      about: 'Explores in rings of equal move count. Finds the fewest moves, but does not know that slow areas or diagonals cost more.' },
     { id: 'dfs', name: 'Depth-first', kind: 'grid', run: (w, o) => blind(w, o, true),
       about: 'Follows one branch until it runs out, then backs up. Finds a route if there is one, rarely a good one.' },
     { id: 'rrt', name: 'RRT', kind: 'tree', run: (w, o) => rrt(w, o, false),
@@ -330,7 +370,7 @@ const Planners = (() => {
       cell[0] = FREE;
       while (stack.length) {
         const [x, y] = stack[stack.length - 1];
-        const next = MOVES.slice(0, 4).filter(([a, b]) => {
+        const next = FLAT.slice(0, 4).filter(([a, b]) => {
           const nx = x + 2 * a, ny = y + 2 * b;
           return nx >= 0 && ny >= 0 && nx < cols && ny < rows && cell[ny * cols + nx] === WALL;
         });
@@ -361,19 +401,90 @@ const Planners = (() => {
     empty() {},
   };
 
-  function makeWorld(name = 'rooms', seed = 1, cols = 41, rows = 25) {
-    const w = { cols, rows, cell: new Uint8Array(cols * rows), start: 12 * cols + 4, goal: 12 * cols + 36, slow: 5 };
-    if (name === 'maze') { w.start = 0; w.goal = cols * rows - 1; }
-    if (name === 'rooms') { w.start = 3 * cols + 3; w.goal = 21 * cols + 37; }
+  /* 3D spaces, filled the same way. box() writes a block, with exclusive upper corners. */
+  const box = (w, [x0, y0, z0], [x1, y1, z1], kind) => {
+    for (let z = Math.max(0, z0); z < Math.min(w.layers, z1); z++) for (let y = Math.max(0, y0); y < Math.min(w.rows, y1); y++) {
+      for (let x = Math.max(0, x0); x < Math.min(w.cols, x1); x++) w.cell[(z * w.rows + y) * w.cols + x] = kind;
+    }
+  };
+  const spaces = {
+    city(w, rnd) { // 4 x 4 towers on a street grid, with gusty air between some of them
+      for (let k = 0; k < 4; k++) {
+        const c = [6 + rnd() * 20, 4 + rnd() * 16, 4 + rnd() * 6], r = 3 + rnd() * 2;
+        for (let i = 0; i < w.cell.length; i++) if (distance(centre(w, i), c) < r) w.cell[i] = SLOW;
+      }
+      for (let y = 2; y < w.rows; y += 6) for (let x = 2; x < w.cols; x += 6) {
+        const tall = rnd() < 0.12 ? 0 : rnd() < 0.3 ? w.layers : 3 + Math.floor(rnd() * 7);
+        box(w, [x, y, 0], [x + 4, y + 4, tall], WALL);
+      }
+    },
+    building(w, rnd) { // three storeys of rooms, one opening in each floor slab
+      const pick = (a, b) => a + Math.floor(rnd() * (b - a)), xs = [0, 11, 22, 32];
+      for (const x of [10, 21]) box(w, [x, 0, 0], [x + 1, 24, 10], WALL);
+      box(w, [0, 11, 0], [32, 12, 10], WALL);
+      for (const z of [0, 4, 8]) {
+        for (const x of [10, 21]) for (const y of [0, 12]) { const d = pick(y + 1, y + 8); box(w, [x, d, z], [x + 1, d + 2, z + 2], FREE); }
+        for (let i = 0; i < 3; i++) { const d = pick(xs[i] + 1, xs[i + 1] - 3); box(w, [d, 11, z], [d + 2, 12, z + 2], FREE); }
+      }
+      for (const z of [3, 7]) {
+        box(w, [0, 0, z], [32, 24, z + 1], WALL);
+        const i = pick(0, 3), x = pick(xs[i] + 1, xs[i + 1] - 4), y = rnd() < 0.5 ? pick(1, 8) : pick(13, 20);
+        box(w, [x, y, z], [x + 3, y + 3, z + 1], FREE);
+      }
+    },
+    cave(w, rnd) { // random rock, smoothed until it clumps
+      const { cols, rows, layers } = w;
+      for (let i = 0; i < w.cell.length; i++) w.cell[i] = rnd() < 0.5 ? WALL : FREE;
+      for (let pass = 0; pass < 4; pass++) {
+        const old = w.cell.slice();
+        for (let z = 0; z < layers; z++) for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+          let rock = 0;
+          for (const [a, b, c] of SPACE) {
+            const X = x + a, Y = y + b, Z = z + c;
+            rock += X < 0 || Y < 0 || Z < 0 || X >= cols || Y >= rows || Z >= layers ? 0.6 : old[(Z * rows + Y) * cols + X];
+          }
+          w.cell[(z * rows + y) * cols + x] = rock > 13 ? WALL : FREE;
+        }
+      }
+      for (const c of [w.start, w.goal]) { const [x, y, z] = centre(w, c).map(Math.floor); box(w, [x - 1, y - 1, z - 1], [x + 2, y + 2, z + 2], FREE); }
+    },
+    windows(w, rnd) { // two walls, each with one small way through
+      for (const x of [11, 20]) {
+        const y = 1 + Math.floor(rnd() * 20), z = 1 + Math.floor(rnd() * 8);
+        box(w, [x, 0, 0], [x + 1, w.rows, w.layers], WALL);
+        box(w, [x, y, z], [x + 1, y + 3, z + 3], FREE);
+      }
+    },
+    open() {},
+  };
+
+  /* Deal a map, and deal again until the goal can be reached. */
+  function deal(w, fill, seed) {
     for (let k = 0; k < 50; k++) {
       w.cell.fill(FREE);
-      maps[name](w, random(seed + k * 1009));
+      fill(w, random(seed + k * 1009));
       w.cell[w.start] = w.cell[w.goal] = FREE;
       if (blind(w, defaults, false).path) break;
     }
     return w;
   }
 
-  return { FREE, WALL, SLOW, list, defaults, makeWorld, lineCost, centre, maps: Object.keys(maps) };
+  function makeSpace(name = 'city', seed = 1, cols = 32, rows = 24, layers = 12) {
+    const at = (x, y, z) => (z * rows + y) * cols + x;
+    const w = { cols, rows, layers, cell: new Uint8Array(cols * rows * layers), start: at(1, 1, 1), goal: at(cols - 1, rows - 2, 8), slow: 5 };
+    if (name === 'building') { w.start = at(2, 2, 1); w.goal = at(29, 21, 9); }
+    if (name === 'cave') { w.start = at(2, 2, 2); w.goal = at(29, 21, 8); }
+    if (name === 'windows' || name === 'open') { w.start = at(3, 12, 2); w.goal = at(28, 12, 8); }
+    return deal(w, spaces[name], seed);
+  }
+
+  function makeWorld(name = 'rooms', seed = 1, cols = 41, rows = 25) {
+    const w = { cols, rows, layers: 1, cell: new Uint8Array(cols * rows), start: 12 * cols + 4, goal: 12 * cols + 36, slow: 5 };
+    if (name === 'maze') { w.start = 0; w.goal = cols * rows - 1; }
+    if (name === 'rooms') { w.start = 3 * cols + 3; w.goal = 21 * cols + 37; }
+    return deal(w, maps[name], seed);
+  }
+
+  return { FREE, WALL, SLOW, list, defaults, makeWorld, makeSpace, lineCost, neighbours, centre, maps: Object.keys(maps), spaces: Object.keys(spaces) };
 })();
 if (typeof module !== 'undefined') module.exports = Planners;

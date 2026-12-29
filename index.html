@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Path planning lab</title>
-<meta name="claude:search" content="An interactive path planning simulator and pathfinding visualizer. Draw walls and slow ground on a map, move the start and goal, then play, pause and scrub through A*, Dijkstra, greedy, Theta*, breadth-first, depth-first, RRT, RRT-Connect and RRT* one step at a time, side by side or full screen. A table compares route cost and search effort for all nine. White map, deep teal header, vermilion route.">
+<meta name="claude:search" content="An interactive path planning simulator and pathfinding visualizer in 2D and 3D. Draw walls and slow areas on a flat map or in a drone's airspace of towers, rooms or caves, move the start and goal, then play, pause and scrub through A*, Dijkstra, greedy, Theta*, breadth-first, depth-first, RRT, RRT-Connect and RRT* one step at a time, side by side or full screen. A table compares route cost and search effort for all nine. Deep teal header, vermilion route.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap">
 <link rel="stylesheet" href="style.css">
@@ -11,6 +11,7 @@
 <body>
 <header>
   <h1>Path planning lab</h1>
+  <nav class="row" aria-label="Kind of map"><a href="#2d">2D</a><a href="#3d">3D</a></nav>
   <div id="maps" class="row" role="group" aria-label="Load a map"></div>
 </header>
 
@@ -18,19 +19,29 @@
   <div id="stage">
   <div class="bar tools">
     <div id="tools" class="row" role="group" aria-label="Drawing tool">
-      <button data-tool="1" aria-pressed="true">Wall</button>
-      <button data-tool="2" aria-pressed="false">Slow ground</button>
-      <button data-tool="0" aria-pressed="false">Erase</button>
+      <button data-tool="-1" class="only3">Rotate</button>
+      <button data-tool="1">Wall</button>
+      <button data-tool="2" class="slow-name">Slow ground</button>
+      <button data-tool="0">Erase</button>
     </div>
     <div class="row">
       <button id="undo">Undo</button>
       <button id="redo">Redo</button>
       <button id="clear">Clear map</button>
     </div>
-    <p class="hint">Draw on the map. Drag S or G to move the start or goal.</p>
+    <div class="row only3">
+      <button id="out" aria-label="Zoom out">&minus;</button>
+      <button id="in" aria-label="Zoom in">+</button>
+      <button id="home">Reset view</button>
+    </div>
+    <label class="cut only3">Show up to height <output id="cutout"></output><input id="cut" type="range" min="1" max="12"></label>
+    <label class="cut adding3">Build from height <output id="baseout"></output><input id="base" type="range" min="0" max="11"></label>
+    <label class="check only3"><input id="glass" type="checkbox"> See-through walls</label>
+    <p id="hint" class="hint"></p>
     <button id="full">Full screen</button>
   </div>
 
+  <p id="fault" role="alert" hidden></p>
   <div id="panes"></div>
 
   <div class="bar transport">
@@ -45,16 +56,19 @@
   <ul class="key" aria-label="Map key">
     <li><i class="k-open"></i>Frontier</li>
     <li><i class="k-seen"></i>Expanded, stronger colour costs more to reach</li>
-    <li><i class="k-slow"></i>Slow ground</li>
+    <li><i class="k-slow"></i><span class="slow-name">Slow ground</span></li>
     <li><i class="k-now"></i>Best so far</li>
     <li><i class="k-path"></i>Route</li>
+    <li class="only3"><i class="k-drop"></i>Its shadow on the floor</li>
   </ul>
   </div>
 
   <section class="settings">
     <fieldset>
       <legend>Map</legend>
-      <label>Slow ground cost <output for="slow"></output><input id="slow" type="range" min="2" max="10" step="1"></label>
+      <label><span class="slow-name">Slow ground</span> cost <output for="slow"></output><input id="slow" type="range" min="2" max="10" step="1"></label>
+      <label class="only3">Start height <output id="startout"></output><input id="starth" type="range" min="1" max="12"></label>
+      <label class="only3">Goal height <output id="goalout"></output><input id="goalh" type="range" min="1" max="12"></label>
     </fieldset>
     <fieldset>
       <legend>Grid planners</legend>
@@ -82,7 +96,7 @@
 
   <section class="compare">
     <h2>All nine on this map</h2>
-    <p>Cost counts one per cell of open ground and more on slow ground. Any-angle planners (Theta* and the RRT family) can beat the cheapest grid route because they aren't tied to eight directions. Cost bars stop at three times the best route. Choose a name to load it into the first map.</p>
+    <p>Cost counts one per cell of open ground and more in slow areas. Any-angle planners (Theta* and the RRT family) can beat the cheapest grid route because they aren't tied to <span id="ways">eight</span> directions. Cost bars stop at three times the best route. Choose a name to load it into the first map.</p>
     <div class="scroll">
       <table>
         <thead><tr><th>Planner</th><th>Route cost</th><th>Steps searched</th></tr></thead>
@@ -92,6 +106,7 @@
   </section>
 </main>
 <script src="planners.js"></script>
+<script src="view3d.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
