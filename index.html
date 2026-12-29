@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Path planning lab</title>
+<meta name="claude:search" content="An interactive path planning simulator and pathfinding visualizer. Draw walls and slow ground on a map, move the start and goal, then play, pause and scrub through A*, Dijkstra, greedy, Theta*, breadth-first, depth-first, RRT, RRT-Connect and RRT* one step at a time, side by side or full screen. A table compares route cost and search effort for all nine. White map, deep teal header, vermilion route.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Path planning lab</h1>
+  <div id="maps" class="row" role="group" aria-label="Load a map"></div>
+</header>
+
+<main>
+  <div id="stage">
+  <div class="bar tools">
+    <div id="tools" class="row" role="group" aria-label="Drawing tool">
+      <button data-tool="1" aria-pressed="true">Wall</button>
+      <button data-tool="2" aria-pressed="false">Slow ground</button>
+      <button data-tool="0" aria-pressed="false">Erase</button>
+    </div>
+    <div class="row">
+      <button id="undo">Undo</button>
+      <button id="redo">Redo</button>
+      <button id="clear">Clear map</button>
+    </div>
+    <p class="hint">Draw on the map. Drag S or G to move the start or goal.</p>
+    <button id="full">Full screen</button>
+  </div>
+
+  <div id="panes"></div>
+
+  <div class="bar transport">
+    <button id="play" class="primary">Play</button>
+    <button id="back" aria-label="Back one step">&minus;1</button>
+    <button id="next" aria-label="Forward one step">+1</button>
+    <input id="time" type="range" min="0" value="0" aria-label="Step">
+    <output id="count"></output>
+    <label class="speed">Speed <input id="speed" type="range" min="0" max="100"></label>
+  </div>
+
+  <ul class="key" aria-label="Map key">
+    <li><i class="k-open"></i>Frontier</li>
+    <li><i class="k-seen"></i>Expanded, stronger colour costs more to reach</li>
+    <li><i class="k-slow"></i>Slow ground</li>
+    <li><i class="k-now"></i>Best so far</li>
+    <li><i class="k-path"></i>Route</li>
+  </ul>
+  </div>
+
+  <section class="settings">
+    <fieldset>
+      <legend>Map</legend>
+      <label>Slow ground cost <output for="slow"></output><input id="slow" type="range" min="2" max="10" step="1"></label>
+    </fieldset>
+    <fieldset>
+      <legend>Grid planners</legend>
+      <label>Distance estimate
+        <span class="select"><select id="heuristic">
+          <option value="octile">Octile</option>
+          <option value="euclidean">Euclidean</option>
+          <option value="manhattan">Manhattan</option>
+          <option value="chebyshev">Chebyshev</option>
+        </select></span>
+      </label>
+      <label>Estimate weight <output for="weight"></output><input id="weight" type="range" min="1" max="5" step="0.25"></label>
+      <label class="check"><input id="diagonal" type="checkbox"> Allow diagonal moves</label>
+      <p id="warn" class="hint" role="status"></p>
+    </fieldset>
+    <fieldset>
+      <legend>Sampling planners</legend>
+      <label>Sample budget <output for="samples"></output><input id="samples" type="range" min="250" max="5000" step="250"></label>
+      <label>Step length <output for="step"></output><input id="step" type="range" min="0.5" max="6" step="0.5"></label>
+      <label>Goal bias <output for="bias"></output><input id="bias" type="range" min="0" max="0.5" step="0.05"></label>
+      <label>RRT* rewire radius <output for="radius"></output><input id="radius" type="range" min="1" max="8" step="0.5"></label>
+      <button id="reseed">New random samples</button>
+    </fieldset>
+  </section>
+
+  <section class="compare">
+    <h2>All nine on this map</h2>
+    <p>Cost counts one per cell of open ground and more on slow ground. Any-angle planners (Theta* and the RRT family) can beat the cheapest grid route because they aren't tied to eight directions. Cost bars stop at three times the best route. Choose a name to load it into the first map.</p>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Planner</th><th>Route cost</th><th>Steps searched</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script src="planners.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

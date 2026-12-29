@@ -1,0 +1,69 @@
+// Run with: node --test
+const test = require('node:test'), assert = require('node:assert');
+const P = require('./planners.js');
+const run = (id, w, o = {}) => P.list.find(a => a.id === id).run(w, { ...P.defaults, ...o });
+const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, `${a} != ${b}`);
+
+test('every planner finds a wall-free route on every map', () => {
+  for (const m of P.maps) for (let seed = 1; seed <= 5; seed++) {
+    const w = P.makeWorld(m, seed);
+    for (const a of P.list) {
+      const r = run(a.id, w, { samples: 8000 });
+      // Sampling planners may run out of samples in the narrow corridors of a maze or scatter.
+      if (!r.path && a.kind === 'tree' && (m === 'maze' || m === 'scatter')) continue;
+      assert.ok(r.path, `${a.id} on ${m} #${seed}`);
+      assert.ok(Number.isFinite(r.cost), `${a.id} crosses a wall on ${m} #${seed}`);
+      assert.deepStrictEqual(r.path[0], P.centre(w, w.start));
+      assert.deepStrictEqual(r.path[r.path.length - 1], P.centre(w, w.goal));
+    }
+  }
+});
+
+test('A* matches Dijkstra with admissible heuristics, and expands no more', () => {
+  for (const m of P.maps) for (let seed = 1; seed <= 8; seed++) for (const diagonal of [true, false]) {
+    const w = P.makeWorld(m, seed), d = run('dijkstra', w, { diagonal });
+    for (const heuristic of ['octile', 'euclidean', 'chebyshev', ...(diagonal ? [] : ['manhattan'])]) {
+      const a = run('astar', w, { diagonal, heuristic });
+      if (!d.path) { assert.strictEqual(a.path, null); continue; }
+      close(a.cost, d.cost);
+      assert.ok(a.steps.length <= d.steps.length);
+    }
+  }
+});
+
+test('weighted A* stays within its weight of the optimum', () => {
+  for (const m of P.maps) for (let seed = 1; seed <= 8; seed++) {
+    const w = P.makeWorld(m, seed);
+    assert.ok(run('astar', w, { weight: 3 }).cost <= 3 * run('dijkstra', w).cost + 1e-6);
+  }
+});
+
+test('breadth-first finds the fewest moves', () => {
+  const w = P.makeWorld('swamp', 2);
+  assert.ok(run('bfs', w).path.length <= run('dijkstra', w).path.length);
+});
+
+test('an enclosed goal is reported as unreachable', () => {
+  const w = P.makeWorld('empty');
+  for (const d of [-1, 1, -w.cols, w.cols]) w.cell[w.goal + d] = P.WALL; // corners stay open: no squeezing through
+  for (const a of P.list) assert.strictEqual(run(a.id, w, { samples: 500 }).path, null, a.id);
+});
+
+test('RRT* only ever improves, and its recorded route matches its cost', () => {
+  const w = P.makeWorld('rooms', 1), r = run('rrtstar', w);
+  let last = Infinity;
+  for (const s of r.steps) if (s.path) {
+    let c = 0;
+    for (let i = 1; i < s.path.length; i++) c += P.lineCost(w, ...s.path[i - 1], ...s.path[i]);
+    assert.ok(c < last + 1e-6);
+    last = c;
+  }
+  close(last, r.cost);
+});
+
+test('line cost is symmetric and charges for slow ground', () => {
+  const w = P.makeWorld('empty');
+  w.cell[12 * w.cols + 10] = P.SLOW;
+  close(P.lineCost(w, 8.5, 12.5, 12.5, 12.5), 3 + 5);
+  close(P.lineCost(w, 3.2, 4.1, 20.7, 18.3), P.lineCost(w, 20.7, 18.3, 3.2, 4.1));
+});
